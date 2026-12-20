@@ -106,6 +106,12 @@ Use `app.RenderHydratableHtml()` when serving SSR HTML intended for client-side 
 
 ## Browser Hydration & Mount Wiring (`js/lin_webui.mjs`)
 
+Run the browser runtime unit tests with Node.js:
+
+```sh
+node --test js/lin_webui.test.mjs
+```
+
 ### Option A: `--target js`
 
 ```js
@@ -122,7 +128,7 @@ mountJsApp(document.getElementById('app'), app, { hydrate: true })
 // client.unmount() (alias: client.dispose())
 ```
 
-`LinWebUiClient` detaches listeners for removed/replaced DOM subtrees (`remove` / `replace` patches), on re-`mount`/re-`hydrate`, and on `unmount()`; `mountJsApp`/`mountWasmApp` return the client so you can call `client.unmount()` when tearing down.
+`LinWebUiClient` detaches listeners for removed/replaced DOM subtrees (`remove` / `replace` patches), on every re-`mount()`, and on `unmount()` / `dispose()`; `mountJsApp`/`mountWasmApp` return the client so you can call `client.unmount()` when tearing down. `hydrate()` is idempotent: when the client already owns a mounted or hydrated tree (including a `Fragment` root), it returns the existing root without detaching or rebinding listeners; after `unmount()` (or when the root is no longer in the container) it binds listeners from SSR `data-lin-on-*` markers.
 
 ### Option B: `--target wasm32-none`
 

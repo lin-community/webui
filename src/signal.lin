@@ -535,6 +535,12 @@ def[T] Computed[T] {
 	}
 
 	fun EnsureEvaluated(self) {
+		if self.IsDisposed() {
+			// A disposed computed is never recomputed: keep the last cached value, or the initial
+			// value if it was disposed before its first evaluation.
+			self.cell.dirty = false
+			return
+		}
 		if self.cell.dirty || !self.cell.hasValue {
 			self.state.PushTracking()
 			let fn = self.cell.compute

@@ -9,6 +9,8 @@ export class LinWebUiClient {
     this.container = container
     this.onEvent = onEvent
     this.rootNode = null
+    this.rootIsFragment = false
+    this.hasTree = false
     this.listenerRegistry = new WeakMap()
     this.listenerRoots = new Set()
   }
@@ -20,8 +22,13 @@ export class LinWebUiClient {
     const vnode = typeof vnodeOrJson === 'string' ? JSON.parse(vnodeOrJson) : vnodeOrJson
     this.detachAllListeners()
     this.container.textContent = ''
-    this.rootNode = this.createDomNode(vnode)
-    this.container.appendChild(this.rootNode)
+    const node = this.createDomNode(vnode)
+    this.container.appendChild(node)
+    this.rootNode = node
+    // A DocumentFragment root is consumed by appendChild(): its flattened children are now the
+    // container's direct children, but listeners stay attached to those children.
+    this.rootIsFragment = !!vnode && vnode.kind === 'fragment'
+    this.hasTree = true
     return this.rootNode
   }
 
@@ -30,10 +37,21 @@ export class LinWebUiClient {
    * Binds DOM event listeners from `data-lin-on-<event>="<handlerId>"` attributes.
    */
   hydrate() {
+    // Already mounted/hydrated: keep the existing tree and the listeners bound by mount().
+    // For a DocumentFragment root, the live root nodes are the container's children, so the
+    // consumed fragment itself no longer has a parentNode.
+    if (this.hasTree && (this.rootIsFragment || (this.rootNode && this.rootNode.parentNode === this.container))) {
+      return this.rootNode
+    }
     this.detachAllListeners()
+    this.hasTree = false
+    this.rootIsFragment = false
     this.rootNode = this.container.firstChild
     if (!this.rootNode) return null
-    this.hydrateSubtree(this.rootNode)
+    for (const child of Array.from(this.container.childNodes)) {
+      this.hydrateSubtree(child)
+    }
+    this.hasTree = true
     return this.rootNode
   }
 
@@ -44,6 +62,8 @@ export class LinWebUiClient {
   unmount() {
     this.detachAllListeners()
     this.rootNode = null
+    this.rootIsFragment = false
+    this.hasTree = false
     if (this.container) {
       this.container.textContent = ''
     }
@@ -197,7 +217,8 @@ export class LinWebUiClient {
   }
 
   resolveNode(path) {
-    let cur = this.rootNode
+    if (path.length === 0) return this.rootNode
+    let cur = this.rootIsFragment ? this.container : this.rootNode
     for (let i = 0; i < path.length; i++) {
       if (!cur || !cur.childNodes) return null
       cur = cur.childNodes[path[i]]
@@ -220,14 +241,18 @@ export class LinWebUiClient {
     const path = patch.path || []
     switch (patch.op) {
       case 'create': {
-        const newNode = this.createDomNode(patch.node)
         if (path.length === 0) {
+          // Detach old listeners before creating the new root so the new node's listeners survive.
           this.detachAllListeners()
           this.container.textContent = ''
-          this.rootNode = newNode
+          const newNode = this.createDomNode(patch.node)
           this.container.appendChild(newNode)
+          this.rootNode = newNode
+          this.rootIsFragment = !!patch.node && patch.node.kind === 'fragment'
+          this.hasTree = true
           return
         }
+        const newNode = this.createDomNode(patch.node)
         const parent = this.resolveNode(path.slice(0, -1))
         const idx = path[path.length - 1]
         if (!parent) return
@@ -248,19 +273,24 @@ export class LinWebUiClient {
         break
       }
       case 'replace': {
-        const newNode = this.createDomNode(patch.node)
         if (path.length === 0) {
           const oldRoot = this.rootNode
+          const wasFragment = this.rootIsFragment
+          // Detach old listeners before creating the new root so the new node's listeners survive.
           this.detachAllListeners()
-          if (oldRoot && oldRoot.parentNode) {
+          const newNode = this.createDomNode(patch.node)
+          if (!wasFragment && oldRoot && oldRoot.parentNode === this.container) {
             oldRoot.parentNode.replaceChild(newNode, oldRoot)
           } else {
             this.container.textContent = ''
             this.container.appendChild(newNode)
           }
           this.rootNode = newNode
+          this.rootIsFragment = !!patch.node && patch.node.kind === 'fragment'
+          this.hasTree = true
           return
         }
+        const newNode = this.createDomNode(patch.node)
         const target = this.resolveNode(path)
         if (target && target.parentNode) {
           this.detachSubtree(target)

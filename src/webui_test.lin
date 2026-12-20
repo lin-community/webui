@@ -471,6 +471,42 @@ fun TestEffectAndComputedDisposeReleaseSubscriptions(t: ^testing.Test) {
 }
 
 @Test
+fun TestDisposedComputedKeepsCachedValueWithoutRecompute(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let base = store.CreateSignal(3)
+	let comp = store.CreateComputed(0, () => { base.Get() * 2 })
+	t.Equal(comp.Peek(), 6)
+	t.Equal(comp.ComputeCount(), 1)
+	// Invalidate while subscribed, then dispose before reading: the cached value must be kept.
+	base.Set(9)
+	comp.Dispose()
+	t.Equal(comp.Peek(), 6)
+	t.Equal(comp.Get(), 6)
+	t.Equal(comp.ComputeCount(), 1)
+}
+
+@Test
+fun TestDisposedUnevaluatedComputedDoesNotRunCompute(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let base = store.CreateSignal(5)
+	let runs = box CounterCell{ value: 0 }
+	let comp = store.CreateComputed(7, () => {
+		runs.value += 1
+		base.Get() * 2
+	})
+	comp.Dispose()
+	t.Equal(comp.IsDisposed(), true)
+	// Never evaluated before disposal: Peek/Get return the initial value without running compute.
+	t.Equal(comp.Peek(), 7)
+	t.Equal(comp.Get(), 7)
+	t.Equal(comp.ComputeCount(), 0)
+	t.Equal(runs.value, 0)
+	t.Equal(base.SubscriberCount(), 0)
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+}
+
+@Test
 fun TestAppRuntimeRepeatedMountUnmountCleanup(t: ^testing.Test) {
 	let store = SignalStore.New()
 	let count = store.CreateSignal(0)

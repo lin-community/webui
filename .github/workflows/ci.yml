@@ -41,3 +41,14 @@ jobs:
 
       - name: Run tests
         run: lin test --no-cache
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check browser runtime syntax
+        run: node --check js/lin_webui.mjs
+
+      - name: Run browser runtime tests
+        run: node --test js/lin_webui.test.mjs
