@@ -129,7 +129,6 @@ fun TestReactiveTodoListLifecycle(t: ^testing.Test) {
 	let items = store.CreateSignal(initialItems)
 
 	let app = AppRuntime.Mount(store, () => {
-
 		let list = items.Get()
 		var liNodes: List[VNode] = []
 		var i = 0
@@ -324,7 +323,6 @@ fun TestDynamicSignalDepsAndLargeKeyedDiff(t: ^testing.Test) {
 	let observed = box CounterCell{ value: 0 }
 
 	let eff = store.Effect(() => {
-
 		runs.value += 1
 		if toggle.Get() {
 			observed.value = left.Get() + left.Get()
