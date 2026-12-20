@@ -327,19 +327,19 @@ def SignalStore {
 	pub fun New() -> SignalStore {
 		SignalStore{
 			state: box SignalStoreState{
-			nextSignalId: 1
-			nextEffectId: 1
-			version: 0
-			batchDepth: 0
-			flushing: false
-			liveEffects: 0
-			subscribers: Map.New()
-			effects: Map.New()
-			trackingStack: []
-			pendingEffects: []
-			pendingSet: Map.New()
-			flushScratch: []
-		}
+				nextSignalId: 1
+				nextEffectId: 1
+				version: 0
+				batchDepth: 0
+				flushing: false
+				liveEffects: 0
+				subscribers: Map.New()
+				effects: Map.New()
+				trackingStack: []
+				pendingEffects: []
+				pendingSet: Map.New()
+				flushScratch: []
+			}
 		}
 	}
 
