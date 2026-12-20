@@ -1,0 +1,882 @@
+//! Pure-Lin keyed Virtual DOM differ, patch applier, and JSON patch encoder.
+
+/// Single move step inside a `Patch.Reorder` operation.
+pub struct KeyMove {
+	pub fromIndex: I64
+	pub toIndex: I64
+	pub key: String
+}
+
+/// Minimal DOM mutation produced by `Diff(oldTree, newTree)` and consumed by `ApplyPatches` / `js/lin_webui.mjs`.
+pub enum Patch {
+	Create(List[I64], VNode)
+	Remove(List[I64])
+	Replace(List[I64], VNode)
+	SetText(List[I64], String)
+	SetAttr(List[I64], String, String)
+	RemoveAttr(List[I64], String)
+	SetEvent(List[I64], String, String)
+	RemoveEvent(List[I64], String)
+	Reorder(List[I64], List[KeyMove])
+}
+
+fun AppendPath(base: List[I64], idx: I64) -> List[I64] {
+	var out: List[I64] = []
+	var i = 0
+	for i < base.Len() {
+		out.Push(base[i])
+		i += 1
+	}
+	out.Push(idx)
+	out
+}
+
+fun CopyPath(base: List[I64]) -> List[I64] {
+	var out: List[I64] = []
+	var i = 0
+	for i < base.Len() {
+		out.Push(base[i])
+		i += 1
+	}
+	out
+}
+
+fun NodeKey(node: VNode, fallbackPrefix: String, idx: I64) -> String {
+	match node {
+		.Element(el) => {
+			if el.key.Len() > 0 { return "k:" + el.key }
+			fallbackPrefix + I64ToString(idx)
+		}
+		_ => fallbackPrefix + I64ToString(idx)
+	}
+}
+
+fun RawElementKey(node: VNode) -> String {
+	match node {
+		.Element(el) => el.key
+		_ => ""
+	}
+}
+
+fun HasAnyKey(nodes: List[VNode]) -> Bool {
+	var i = 0
+	for i < nodes.Len() {
+		if RawElementKey(nodes[i]).Len() > 0 { return true }
+		i += 1
+	}
+	false
+}
+
+fun FindAttrValue(attrs: List[VAttr], name: String) -> ?String {
+	var i = 0
+	for i < attrs.Len() {
+		if attrs[i].name == name { return .Some(attrs[i].value) }
+		i += 1
+	}
+	.None
+}
+
+fun FindEventHandler(events: List[VEventHandler], event: String) -> ?String {
+	var i = 0
+	for i < events.Len() {
+		if events[i].event == event { return .Some(events[i].handlerId) }
+		i += 1
+	}
+	.None
+}
+
+fun InsertVNodeAt(list: List[VNode], idx: I64, item: VNode) -> List[VNode] {
+	var out: List[VNode] = []
+	var i = 0
+	for i < idx && i < list.Len() {
+		out.Push(list[i])
+		i += 1
+	}
+	out.Push(item)
+	for i < list.Len() {
+		out.Push(list[i])
+		i += 1
+	}
+	out
+}
+
+fun RemoveVNodeAt(list: List[VNode], idx: I64) -> List[VNode] {
+	var out: List[VNode] = []
+	var i = 0
+	for i < list.Len() {
+		if i != idx {
+			out.Push(list[i])
+		}
+		i += 1
+	}
+	out
+}
+
+fun MoveVNode(list: List[VNode], fromIdx: I64, toIdx: I64) -> List[VNode] {
+	if fromIdx == toIdx { return list }
+	let item = list[fromIdx]
+	let without = RemoveVNodeAt(list, fromIdx)
+	InsertVNodeAt(without, toIdx, item)
+}
+
+fun InsertStrAt(list: List[String], idx: I64, item: String) -> List[String] {
+	var out: List[String] = []
+	var i = 0
+	for i < idx && i < list.Len() {
+		out.Push(list[i])
+		i += 1
+	}
+	out.Push(item)
+	for i < list.Len() {
+		out.Push(list[i])
+		i += 1
+	}
+	out
+}
+
+fun RemoveStrAt(list: List[String], idx: I64) -> List[String] {
+	var out: List[String] = []
+	var i = 0
+	for i < list.Len() {
+		if i != idx {
+			out.Push(list[i])
+		}
+		i += 1
+	}
+	out
+}
+
+fun MoveStr(list: List[String], fromIdx: I64, toIdx: I64) -> List[String] {
+	if fromIdx == toIdx { return list }
+	let item = list[fromIdx]
+	let without = RemoveStrAt(list, fromIdx)
+	InsertStrAt(without, toIdx, item)
+}
+
+fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var patches: List[Patch]) {
+	var i = 0
+	for i < newAttrs.Len() {
+		let na = newAttrs[i]
+		match FindAttrValue(oldAttrs, na.name) {
+			.Some(oldVal) => {
+				if oldVal != na.value {
+					patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
+				}
+			}
+			.None => {
+				patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
+			}
+		}
+		i += 1
+	}
+	var j = 0
+	for j < oldAttrs.Len() {
+		let oa = oldAttrs[j]
+		if FindAttrValue(newAttrs, oa.name) == .None {
+			patches.Push(.RemoveAttr(CopyPath(path), oa.name))
+		}
+		j += 1
+	}
+}
+
+fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], path: List[I64], var patches: List[Patch]) {
+	var i = 0
+	for i < newEvents.Len() {
+		let ne = newEvents[i]
+		match FindEventHandler(oldEvents, ne.event) {
+			.Some(oldId) => {
+				if oldId != ne.handlerId {
+					patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
+				}
+			}
+			.None => {
+				patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
+			}
+		}
+		i += 1
+	}
+	var j = 0
+	for j < oldEvents.Len() {
+		let oe = oldEvents[j]
+		if FindEventHandler(newEvents, oe.event) == .None {
+			patches.Push(.RemoveEvent(CopyPath(path), oe.event))
+		}
+		j += 1
+	}
+}
+
+fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: List[I64], var patches: List[Patch]) {
+	var oldKeys: List[String] = []
+	var newKeys: List[String] = []
+	var newKeySet: Map[String, I64] = Map.New()
+	var i = 0
+	for i < oldKids.Len() {
+		oldKeys.Push(NodeKey(oldKids[i], "u:", i))
+		i += 1
+	}
+	var j = 0
+	for j < newKids.Len() {
+		let nk = NodeKey(newKids[j], "u:", j)
+		newKeys.Push(nk)
+		newKeySet.Set(nk, j)
+		j += 1
+	}
+
+	// Step 1: Remove old children whose keys do not exist in newKids (descending index order)
+	var curKids: List[VNode] = []
+	var curKeys: List[String] = []
+	var surviveSet: Map[String, Bool] = Map.New()
+	var remIdx = oldKids.Len() - 1
+	for remIdx >= 0 {
+		if !newKeySet.Has(oldKeys[remIdx]) {
+			patches.Push(.Remove(AppendPath(parentPath, remIdx)))
+		}
+		remIdx -= 1
+	}
+	var keepIdx = 0
+	for keepIdx < oldKids.Len() {
+		if newKeySet.Has(oldKeys[keepIdx]) {
+			curKids.Push(oldKids[keepIdx])
+			curKeys.Push(oldKeys[keepIdx])
+			surviveSet.Set(oldKeys[keepIdx], true)
+		}
+		keepIdx += 1
+	}
+
+	// Step 2: Reorder surviving children to match their target relative order in newKids
+	var targetKeys: List[String] = []
+	var t = 0
+	for t < newKeys.Len() {
+		if surviveSet.Has(newKeys[t]) {
+			targetKeys.Push(newKeys[t])
+		}
+		t += 1
+	}
+	var moves: List[KeyMove] = []
+	var pos = 0
+	for pos < targetKeys.Len() {
+		let wanted = targetKeys[pos]
+		var foundAt = pos
+		var scan = pos
+		for scan < curKeys.Len() {
+			if curKeys[scan] == wanted {
+				foundAt = scan
+				break
+			}
+			scan += 1
+		}
+		if foundAt != pos {
+			let rawKey = RawElementKey(curKids[foundAt])
+			moves.Push(KeyMove{ fromIndex: foundAt; toIndex: pos; key: rawKey })
+			curKids = MoveVNode(curKids, foundAt, pos)
+			curKeys = MoveStr(curKeys, foundAt, pos)
+		}
+		pos += 1
+	}
+	if moves.Len() > 0 {
+		patches.Push(.Reorder(CopyPath(parentPath), moves))
+	}
+
+	// Step 3: Insert new children at their target indices (ascending order)
+	var isNew: List[Bool] = []
+	var ins = 0
+	for ins < newKids.Len() {
+		let matched = ins < curKeys.Len() && curKeys[ins] == newKeys[ins]
+		if !matched {
+			patches.Push(.Create(AppendPath(parentPath, ins), newKids[ins]))
+			curKids = InsertVNodeAt(curKids, ins, newKids[ins])
+			curKeys = InsertStrAt(curKeys, ins, newKeys[ins])
+			isNew.Push(true)
+		} else {
+			isNew.Push(false)
+		}
+		ins += 1
+	}
+
+	// Step 4: Recursively diff surviving matched pairs in their final positions
+	var d = 0
+	for d < newKids.Len() {
+		if !isNew[d] {
+			DiffNode(curKids[d], newKids[d], AppendPath(parentPath, d), var patches)
+		}
+		d += 1
+	}
+}
+
+fun DiffChildren(oldKids: List[VNode], newKids: List[VNode], parentPath: List[I64], var patches: List[Patch]) {
+	if HasAnyKey(oldKids) || HasAnyKey(newKids) {
+		DiffChildrenKeyed(oldKids, newKids, parentPath, var patches)
+		return
+	}
+	let oldLen = oldKids.Len()
+	let newLen = newKids.Len()
+	let common = if oldLen < newLen { oldLen } else { newLen }
+	var i = 0
+	for i < common {
+		DiffNode(oldKids[i], newKids[i], AppendPath(parentPath, i), var patches)
+		i += 1
+	}
+	if newLen > oldLen {
+		var add = oldLen
+		for add < newLen {
+			patches.Push(.Create(AppendPath(parentPath, add), newKids[add]))
+			add += 1
+		}
+	} else if oldLen > newLen {
+		var rem = oldLen - 1
+		for rem >= newLen {
+			patches.Push(.Remove(AppendPath(parentPath, rem)))
+			rem -= 1
+		}
+	}
+}
+
+fun DiffNode(oldNode: VNode, newNode: VNode, path: List[I64], var patches: List[Patch]) {
+	match oldNode {
+		.Text(oldText) => {
+			match newNode {
+				.Text(newText) => {
+					if oldText != newText {
+						patches.Push(.SetText(CopyPath(path), newText))
+					}
+				}
+				_ => patches.Push(.Replace(CopyPath(path), newNode))
+			}
+		}
+		.Element(oldEl) => {
+			match newNode {
+				.Element(newEl) => {
+					if oldEl.tag != newEl.tag {
+						patches.Push(.Replace(CopyPath(path), newNode))
+					} else {
+						DiffAttrs(oldEl.attrs, newEl.attrs, path, var patches)
+						DiffEvents(oldEl.events, newEl.events, path, var patches)
+						DiffChildren(oldEl.children, newEl.children, path, var patches)
+					}
+				}
+				_ => patches.Push(.Replace(CopyPath(path), newNode))
+			}
+		}
+		.Fragment(oldKids) => {
+			match newNode {
+				.Fragment(newKids) => {
+					DiffChildren(oldKids, newKids, path, var patches)
+				}
+				_ => patches.Push(.Replace(CopyPath(path), newNode))
+			}
+		}
+	}
+}
+
+/// Computes the minimal sequence of `Patch` operations transforming `oldTree` into `newTree`.
+pub fun Diff(oldTree: VNode, newTree: VNode) -> List[Patch] {
+	let a = NormalizeVNode(oldTree)
+	let b = NormalizeVNode(newTree)
+	var patches: List[Patch] = []
+	let rootPath: List[I64] = []
+	DiffNode(a, b, rootPath, var patches)
+	patches
+}
+
+// --- In-Memory Patch Application ---
+
+fun RemoveVAttr(attrs: List[VAttr], name: String) -> List[VAttr] {
+	var out: List[VAttr] = []
+	var i = 0
+	for i < attrs.Len() {
+		if attrs[i].name != name {
+			out.Push(attrs[i])
+		}
+		i += 1
+	}
+	out
+}
+
+fun RemoveVEvent(events: List[VEventHandler], event: String) -> List[VEventHandler] {
+	var out: List[VEventHandler] = []
+	var i = 0
+	for i < events.Len() {
+		if events[i].event != event {
+			out.Push(events[i])
+		}
+		i += 1
+	}
+	out
+}
+
+fun UpdateAtPath(node: VNode, path: List[I64], depth: I64, op: (VNode) -> VNode ! String) -> VNode ! String {
+	if depth >= path.Len() { return op(node) }
+	let idx = path[depth]
+	match node {
+		.Element(el) => {
+			if idx < 0 || idx >= el.children.Len() {
+				return .Err("webui: patch child index out of bounds")
+			}
+			let updatedChild = match UpdateAtPath(el.children[idx], path, depth + 1, op) {
+				.Ok(c) => c
+				.Err(e) => return .Err(e)
+			}
+			var nextEl = el
+			nextEl.children.Set(idx, updatedChild)
+			.Ok(.Element(nextEl))
+		}
+		.Fragment(kids) => {
+			if idx < 0 || idx >= kids.Len() {
+				return .Err("webui: patch fragment index out of bounds")
+			}
+			let updatedChild = match UpdateAtPath(kids[idx], path, depth + 1, op) {
+				.Ok(c) => c
+				.Err(e) => return .Err(e)
+			}
+			var nextKids = kids
+			nextKids.Set(idx, updatedChild)
+			.Ok(.Fragment(nextKids))
+		}
+		.Text(_) => .Err("webui: cannot descend into Text node")
+	}
+}
+
+fun ApplyParentChildOp(node: VNode, path: List[I64], depth: I64, op: (List[VNode], I64) -> List[VNode] ! String) -> VNode ! String {
+	if depth == path.Len() - 1 {
+		let idx = path[depth]
+		match node {
+			.Element(el) => {
+				let nextKids = match op(el.children, idx) {
+					.Ok(k) => k
+					.Err(e) => return .Err(e)
+				}
+				var nextEl = el
+				nextEl.children = nextKids
+				return .Ok(.Element(nextEl))
+			}
+			.Fragment(kids) => {
+				let nextKids = match op(kids, idx) {
+					.Ok(k) => k
+					.Err(e) => return .Err(e)
+				}
+				return .Ok(.Fragment(nextKids))
+			}
+			.Text(_) => return .Err("webui: cannot modify children of Text node")
+		}
+	}
+	let idx = path[depth]
+	match node {
+		.Element(el) => {
+			if idx < 0 || idx >= el.children.Len() {
+				return .Err("webui: parent path index out of bounds")
+			}
+			let nextChild = match ApplyParentChildOp(el.children[idx], path, depth + 1, op) {
+				.Ok(c) => c
+				.Err(e) => return .Err(e)
+			}
+			var nextEl = el
+			nextEl.children.Set(idx, nextChild)
+			.Ok(.Element(nextEl))
+		}
+		.Fragment(kids) => {
+			if idx < 0 || idx >= kids.Len() {
+				return .Err("webui: parent fragment index out of bounds")
+			}
+			let nextChild = match ApplyParentChildOp(kids[idx], path, depth + 1, op) {
+				.Ok(c) => c
+				.Err(e) => return .Err(e)
+			}
+			var nextKids = kids
+			nextKids.Set(idx, nextChild)
+			.Ok(.Fragment(nextKids))
+		}
+		.Text(_) => .Err("webui: cannot descend into Text node")
+	}
+}
+
+/// Applies a single `Patch` to `root`, returning the updated `VNode` tree.
+pub fun ApplyPatch(root: VNode, patch: Patch) -> VNode ! String {
+	match patch {
+		.Create(path, newNode) => {
+			if path.Len() == 0 { return .Ok(NormalizeVNode(newNode)) }
+			let normNew = NormalizeVNode(newNode)
+			ApplyParentChildOp(root, path, 0, (kids, idx) => {
+				if idx < 0 || idx > kids.Len() {
+					return .Err("webui: Create index out of bounds")
+				}
+				.Ok(InsertVNodeAt(kids, idx, normNew))
+			})
+		}
+		.Remove(path) => {
+			if path.Len() == 0 { return .Err("webui: cannot Remove root node") }
+			ApplyParentChildOp(root, path, 0, (kids, idx) => {
+				if idx < 0 || idx >= kids.Len() {
+					return .Err("webui: Remove index out of bounds")
+				}
+				.Ok(RemoveVNodeAt(kids, idx))
+			})
+		}
+		.Replace(path, newNode) => {
+			let normNew = NormalizeVNode(newNode)
+			UpdateAtPath(root, path, 0, (_) => { .Ok(normNew) })
+		}
+		.SetText(path, text) => {
+			UpdateAtPath(root, path, 0, (_) => { .Ok(.Text(text)) })
+		}
+		.SetAttr(path, name, value) => {
+			UpdateAtPath(root, path, 0, (n) => {
+				match n {
+					.Element(el) => {
+						var nextEl = el
+						nextEl.attrs = UpsertVAttr(el.attrs, name, value)
+						.Ok(.Element(nextEl))
+					}
+					_ => .Err("webui: SetAttr target is not an Element")
+				}
+			})
+		}
+		.RemoveAttr(path, name) => {
+			UpdateAtPath(root, path, 0, (n) => {
+				match n {
+					.Element(el) => {
+						var nextEl = el
+						nextEl.attrs = RemoveVAttr(el.attrs, name)
+						.Ok(.Element(nextEl))
+					}
+					_ => .Err("webui: RemoveAttr target is not an Element")
+				}
+			})
+		}
+		.SetEvent(path, event, handlerId) => {
+			UpdateAtPath(root, path, 0, (n) => {
+				match n {
+					.Element(el) => {
+						var nextEl = el
+						nextEl.events = UpsertVEvent(el.events, event, handlerId)
+						.Ok(.Element(nextEl))
+					}
+					_ => .Err("webui: SetEvent target is not an Element")
+				}
+			})
+		}
+		.RemoveEvent(path, event) => {
+			UpdateAtPath(root, path, 0, (n) => {
+				match n {
+					.Element(el) => {
+						var nextEl = el
+						nextEl.events = RemoveVEvent(el.events, event)
+						.Ok(.Element(nextEl))
+					}
+					_ => .Err("webui: RemoveEvent target is not an Element")
+				}
+			})
+		}
+		.Reorder(path, moves) => {
+			UpdateAtPath(root, path, 0, (n) => {
+				match n {
+					.Element(el) => {
+						var kids = el.children
+						var i = 0
+						for i < moves.Len() {
+							let m = moves[i]
+							if m.fromIndex < 0 || m.fromIndex >= kids.Len() || m.toIndex < 0 || m.toIndex >= kids.Len() {
+								return .Err("webui: Reorder move index out of bounds")
+							}
+							kids = MoveVNode(kids, m.fromIndex, m.toIndex)
+							i += 1
+						}
+						var nextEl = el
+						nextEl.children = kids
+						.Ok(.Element(nextEl))
+					}
+					.Fragment(fKids) => {
+						var kids = fKids
+						var i = 0
+						for i < moves.Len() {
+							let m = moves[i]
+							if m.fromIndex < 0 || m.fromIndex >= kids.Len() || m.toIndex < 0 || m.toIndex >= kids.Len() {
+								return .Err("webui: Reorder move index out of bounds")
+							}
+							kids = MoveVNode(kids, m.fromIndex, m.toIndex)
+							i += 1
+						}
+						.Ok(.Fragment(kids))
+					}
+					.Text(_) => .Err("webui: Reorder target is a Text node")
+				}
+			})
+		}
+	}
+}
+
+/// Applies an ordered list of `Patch` operations to `root`, returning the resulting `VNode` tree.
+pub fun ApplyPatches(root: VNode, patches: List[Patch]) -> VNode ! String {
+	var cur = NormalizeVNode(root)
+	var i = 0
+	for i < patches.Len() {
+		cur = match ApplyPatch(cur, patches[i]) {
+			.Ok(next) => next
+			.Err(e) => return .Err(e)
+		}
+		i += 1
+	}
+	.Ok(cur)
+}
+
+/// Returns `true` if two `VNode` trees are structurally equivalent (tags, keys, attributes, events, and children).
+pub fun VNodeEquals(a: VNode, b: VNode) -> Bool {
+	let na = NormalizeVNode(a)
+	let nb = NormalizeVNode(b)
+	VNodeEqualsNorm(na, nb)
+}
+
+fun VNodeEqualsNorm(a: VNode, b: VNode) -> Bool {
+	match a {
+		.Text(ta) => match b {
+			.Text(tb) => ta == tb
+			_ => false
+		}
+		.Fragment(ka) => match b {
+			.Fragment(kb) => {
+				if ka.Len() != kb.Len() { return false }
+				var i = 0
+				for i < ka.Len() {
+					if !VNodeEqualsNorm(ka[i], kb[i]) { return false }
+					i += 1
+				}
+				true
+			}
+			_ => false
+		}
+		.Element(ea) => match b {
+			.Element(eb) => {
+				if ea.tag != eb.tag || ea.key != eb.key { return false }
+				if ea.attrs.Len() != eb.attrs.Len() { return false }
+				var i = 0
+				for i < ea.attrs.Len() {
+					if FindAttrValue(eb.attrs, ea.attrs[i].name) != .Some(ea.attrs[i].value) {
+						return false
+					}
+					i += 1
+				}
+				if ea.events.Len() != eb.events.Len() { return false }
+				var e = 0
+				for e < ea.events.Len() {
+					if FindEventHandler(eb.events, ea.events[e].event) != .Some(ea.events[e].handlerId) {
+						return false
+					}
+					e += 1
+				}
+				if ea.children.Len() != eb.children.Len() { return false }
+				var c = 0
+				for c < ea.children.Len() {
+					if !VNodeEqualsNorm(ea.children[c], eb.children[c]) { return false }
+					c += 1
+				}
+				true
+			}
+			_ => false
+		}
+	}
+}
+
+// --- JSON Serialization for `js/lin_webui.mjs` ---
+
+fun AppendJsonEsc(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'"' {
+			sb.Append("\\\"")
+		} else if b == b'\\' {
+			sb.Append("\\\\")
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.AppendByte(b'"')
+}
+
+fun AppendPathJson(sb: StringBuilder, path: List[I64]) {
+	sb.AppendByte(b'[')
+	var i = 0
+	for i < path.Len() {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		sb.AppendI64(path[i])
+		i += 1
+	}
+	sb.AppendByte(b']')
+}
+
+fun AppendVNodeJson(sb: StringBuilder, node: VNode) {
+	match node {
+		.Text(text) => {
+			sb.Append("{\"kind\":\"text\",\"text\":")
+			AppendJsonEsc(sb, text)
+			sb.Append("}")
+		}
+		.Fragment(kids) => {
+			sb.Append("{\"kind\":\"fragment\",\"children\":[")
+			var i = 0
+			for i < kids.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				AppendVNodeJson(sb, kids[i])
+				i += 1
+			}
+			sb.Append("]}")
+		}
+		.Element(el) => {
+			sb.Append("{\"kind\":\"element\",\"tag\":")
+			AppendJsonEsc(sb, el.tag)
+			if el.key.Len() > 0 {
+				sb.Append(",\"key\":")
+				AppendJsonEsc(sb, el.key)
+			}
+			sb.Append(",\"attrs\":[")
+			var a = 0
+			for a < el.attrs.Len() {
+				if a > 0 {
+					sb.AppendByte(b',')
+				}
+				sb.Append("{\"name\":")
+				AppendJsonEsc(sb, el.attrs[a].name)
+				sb.Append(",\"value\":")
+				AppendJsonEsc(sb, el.attrs[a].value)
+				sb.Append("}")
+				a += 1
+			}
+			sb.Append("],\"events\":[")
+			var e = 0
+			for e < el.events.Len() {
+				if e > 0 {
+					sb.AppendByte(b',')
+				}
+				sb.Append("{\"event\":")
+				AppendJsonEsc(sb, el.events[e].event)
+				sb.Append(",\"handlerId\":")
+				AppendJsonEsc(sb, el.events[e].handlerId)
+				sb.Append("}")
+				e += 1
+			}
+			sb.Append("],\"children\":[")
+			var c = 0
+			for c < el.children.Len() {
+				if c > 0 {
+					sb.AppendByte(b',')
+				}
+				AppendVNodeJson(sb, el.children[c])
+				c += 1
+			}
+			sb.Append("]}")
+		}
+	}
+}
+
+/// Serializes a `VNode` into JSON for direct client-side mounting in `js/lin_webui.mjs`.
+pub fun VNodeToJson(node: VNode) -> String {
+	let sb = StringBuilder.New()
+	AppendVNodeJson(sb, NormalizeVNode(node))
+	sb.Build()
+}
+
+/// Serializes a list of `Patch` operations into a compact JSON array for `js/lin_webui.mjs`.
+pub fun PatchesToJson(patches: List[Patch]) -> String {
+	let sb = StringBuilder.New()
+	sb.AppendByte(b'[')
+	var i = 0
+	for i < patches.Len() {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		match patches[i] {
+			.Create(path, node) => {
+				sb.Append("{\"op\":\"create\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"node\":")
+				AppendVNodeJson(sb, NormalizeVNode(node))
+				sb.Append("}")
+			}
+			.Remove(path) => {
+				sb.Append("{\"op\":\"remove\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append("}")
+			}
+			.Replace(path, node) => {
+				sb.Append("{\"op\":\"replace\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"node\":")
+				AppendVNodeJson(sb, NormalizeVNode(node))
+				sb.Append("}")
+			}
+			.SetText(path, text) => {
+				sb.Append("{\"op\":\"setText\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"text\":")
+				AppendJsonEsc(sb, text)
+				sb.Append("}")
+			}
+			.SetAttr(path, name, value) => {
+				sb.Append("{\"op\":\"setAttr\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"name\":")
+				AppendJsonEsc(sb, name)
+				sb.Append(",\"value\":")
+				AppendJsonEsc(sb, value)
+				sb.Append("}")
+			}
+			.RemoveAttr(path, name) => {
+				sb.Append("{\"op\":\"removeAttr\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"name\":")
+				AppendJsonEsc(sb, name)
+				sb.Append("}")
+			}
+			.SetEvent(path, event, handlerId) => {
+				sb.Append("{\"op\":\"setEvent\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"event\":")
+				AppendJsonEsc(sb, event)
+				sb.Append(",\"handlerId\":")
+				AppendJsonEsc(sb, handlerId)
+				sb.Append("}")
+			}
+			.RemoveEvent(path, event) => {
+				sb.Append("{\"op\":\"removeEvent\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"event\":")
+				AppendJsonEsc(sb, event)
+				sb.Append("}")
+			}
+			.Reorder(path, moves) => {
+				sb.Append("{\"op\":\"reorder\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"moves\":[")
+				var m = 0
+				for m < moves.Len() {
+					if m > 0 {
+						sb.AppendByte(b',')
+					}
+					sb.Append("{\"from\":")
+					sb.AppendI64(moves[m].fromIndex)
+					sb.Append(",\"to\":")
+					sb.AppendI64(moves[m].toIndex)
+					sb.Append(",\"key\":")
+					AppendJsonEsc(sb, moves[m].key)
+					sb.Append("}")
+					m += 1
+				}
+				sb.Append("]}")
+			}
+		}
+		i += 1
+	}
+	sb.AppendByte(b']')
+	sb.Build()
+}

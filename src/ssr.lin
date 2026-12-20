@@ -1,0 +1,158 @@
+//! Pure-Lin XSS-safe Server-Side Rendering (SSR) HTML serializer for `VNode` trees.
+
+fun AsciiLowerStr(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Strictly escapes HTML text content (`&`, `<`, `>`, `"`, `'`) to prevent XSS injection.
+pub fun EscapeHtmlText(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'&' {
+			sb.Append("&amp;")
+		} else if b == b'<' {
+			sb.Append("&lt;")
+		} else if b == b'>' {
+			sb.Append("&gt;")
+		} else if b == b'"' {
+			sb.Append("&quot;")
+		} else if b == b'\'' {
+			sb.Append("&#39;")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Strictly escapes HTML attribute values (`&`, `<`, `>`, `"`, `'`) to prevent attribute breakout XSS.
+pub fun EscapeHtmlAttr(s: String) -> String {
+	EscapeHtmlText(s)
+}
+
+fun SanitizeHtmlIdent(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_' || b == b':'
+		if ok {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Returns `true` for HTML5 void elements that must not emit a closing tag (`<input>`, `<br>`, `<img>`, `<meta>`, etc.).
+pub fun IsVoidTag(tag: String) -> Bool {
+	let t = AsciiLowerStr(tag)
+	t == "area" || t == "base" || t == "br" || t == "col" || t == "embed" || t == "hr" || t == "img" || t == "input" || t == "link" || t == "meta" || t == "param" || t == "source" || t == "track" || t == "wbr"
+}
+
+fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
+	match node {
+		.Text(text) => {
+			sb.Append(EscapeHtmlText(text))
+		}
+		.Fragment(children) => {
+			var i = 0
+			for i < children.Len() {
+				RenderNodeInto(sb, children[i], hydrate)
+				i += 1
+			}
+		}
+		.Element(el) => {
+			let tag = SanitizeHtmlIdent(el.tag)
+			if tag.Len() == 0 { return }
+			sb.AppendByte(b'<')
+			sb.Append(tag)
+			var i = 0
+			for i < el.attrs.Len() {
+				let attrName = SanitizeHtmlIdent(el.attrs[i].name)
+				if attrName.Len() > 0 {
+					sb.AppendByte(b' ')
+					sb.Append(attrName)
+					sb.Append("=\"")
+					sb.Append(EscapeHtmlAttr(el.attrs[i].value))
+					sb.AppendByte(b'"')
+				}
+				i += 1
+			}
+			if hydrate {
+				if el.key.Len() > 0 {
+					sb.Append(" data-lin-key=\"")
+					sb.Append(EscapeHtmlAttr(el.key))
+					sb.AppendByte(b'"')
+				}
+				var e = 0
+				for e < el.events.Len() {
+					let evName = SanitizeHtmlIdent(el.events[e].event)
+					if evName.Len() > 0 {
+						sb.Append(" data-lin-on-")
+						sb.Append(evName)
+						sb.Append("=\"")
+						sb.Append(EscapeHtmlAttr(el.events[e].handlerId))
+						sb.AppendByte(b'"')
+					}
+					e += 1
+				}
+			}
+			sb.AppendByte(b'>')
+			if IsVoidTag(tag) { return }
+			var c = 0
+			for c < el.children.Len() {
+				RenderNodeInto(sb, el.children[c], hydrate)
+				c += 1
+			}
+			sb.Append("</")
+			sb.Append(tag)
+			sb.AppendByte(b'>')
+		}
+	}
+}
+
+/// Renders a `VNode` tree to an XSS-escaped HTML5 string.
+pub fun RenderToHtml(node: VNode) -> String {
+	let sb = StringBuilder.New()
+	RenderNodeInto(sb, node, false)
+	sb.Build()
+}
+
+/// Renders a `VNode` tree to HTML5 with `data-lin-on-*` and `data-lin-key` markers for `js/lin_webui.mjs` hydration.
+pub fun RenderToHydratableHtml(node: VNode) -> String {
+	let sb = StringBuilder.New()
+	RenderNodeInto(sb, node, true)
+	sb.Build()
+}
+
+/// Renders a complete HTML5 document (`<!DOCTYPE html>...`) with escaped `<title>`, custom `<head>` nodes, and `root`.
+pub fun RenderDocument(title: String, head: List[VNode], root: VNode) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>")
+	sb.Append(EscapeHtmlText(title))
+	sb.Append("</title>")
+	var i = 0
+	for i < head.Len() {
+		RenderNodeInto(sb, head[i], false)
+		i += 1
+	}
+	sb.Append("</head><body>")
+	RenderNodeInto(sb, root, false)
+	sb.Append("</body></html>")
+	sb.Build()
+}

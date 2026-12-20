@@ -1,0 +1,458 @@
+//! Pure-Lin fine-grained reactivity: `SignalStore`, `Signal[T]`, `Computed[T]`, `Effect`, and batched updates.
+
+struct EffectNode {
+	id: I64
+	active: Bool
+	isComputed: Bool
+	deps: List[I64]
+	run: () -> Unit
+}
+
+struct SignalStoreState {
+	nextSignalId: I64
+	nextEffectId: I64
+	version: I64
+	batchDepth: I64
+	flushing: Bool
+	subscribers: Map[I64, List[I64]]
+	effects: Map[I64, ^EffectNode]
+	trackingStack: List[List[I64]]
+	pendingEffects: List[I64]
+}
+
+/// Central reactive runtime handle tracking dependencies, computed memos, effects, and batches.
+pub struct SignalStore {
+	state: ^SignalStoreState
+}
+
+fun ListContainsI64(list: List[I64], target: I64) -> Bool {
+	var i = 0
+	for i < list.Len() {
+		if list[i] == target { return true }
+		i += 1
+	}
+	false
+}
+
+fun ListRemoveI64(list: List[I64], target: I64) -> List[I64] {
+	var out: List[I64] = []
+	var i = 0
+	for i < list.Len() {
+		if list[i] != target {
+			out.Push(list[i])
+		}
+		i += 1
+	}
+	out
+}
+
+def SignalStoreState {
+	fun AllocSignalId(var self) -> I64 {
+		let id = self.nextSignalId
+		self.nextSignalId += 1
+		id
+	}
+
+	fun Track(var self, signalId: I64) {
+		let depth = self.trackingStack.Len()
+		if depth == 0 { return }
+		var top = self.trackingStack[depth - 1]
+		if !ListContainsI64(top, signalId) {
+			top.Push(signalId)
+			self.trackingStack.Set(depth - 1, top)
+		}
+	}
+
+	fun PushTracking(var self) {
+		let empty: List[I64] = []
+		self.trackingStack.Push(empty)
+	}
+
+	fun PopTracking(var self) -> List[I64] {
+		if self.trackingStack.Len() == 0 {
+			let empty: List[I64] = []
+			return empty
+		}
+		self.trackingStack.Pop()
+	}
+
+	fun UnsubscribeEffect(var self, effectId: I64, deps: List[I64]) {
+		var i = 0
+		for i < deps.Len() {
+			let sigId = deps[i]
+			match self.subscribers.Get(sigId) {
+				.Some(list) => {
+					let next = ListRemoveI64(list, effectId)
+					self.subscribers.Set(sigId, next)
+				}
+				.None => {}
+			}
+			i += 1
+		}
+	}
+
+	fun SubscribeEffect(var self, effectId: I64, deps: List[I64]) {
+		var i = 0
+		for i < deps.Len() {
+			let sigId = deps[i]
+			var list: List[I64] = match self.subscribers.Get(sigId) {
+				.Some(existing) => existing
+				.None => []
+			}
+			if !ListContainsI64(list, effectId) {
+				list.Push(effectId)
+				self.subscribers.Set(sigId, list)
+			}
+			i += 1
+		}
+	}
+
+	fun RunEffectById(var self, effectId: I64) {
+		let node = match self.effects.Get(effectId) {
+			.Some(n) => n
+			.None => return
+		}
+		if !node.active { return }
+		self.UnsubscribeEffect(effectId, node.deps)
+		node.deps = []
+		self.PushTracking()
+		let fn = node.run
+		fn()
+		let newDeps = self.PopTracking()
+		if node.active {
+			node.deps = newDeps
+			self.SubscribeEffect(effectId, newDeps)
+		}
+	}
+
+	fun EnqueueSignalDependents(var self, signalId: I64) {
+		let subs = match self.subscribers.Get(signalId) {
+			.Some(list) => list
+			.None => return
+		}
+		var snapshot: List[I64] = []
+		var i = 0
+		for i < subs.Len() {
+			snapshot.Push(subs[i])
+			i += 1
+		}
+		var k = 0
+		for k < snapshot.Len() {
+			let eid = snapshot[k]
+			match self.effects.Get(eid) {
+				.Some(node) => {
+					if node.active {
+						if node.isComputed {
+							let inv = node.run
+							inv()
+						} else if !ListContainsI64(self.pendingEffects, eid) {
+							self.pendingEffects.Push(eid)
+						}
+					}
+				}
+				.None => {}
+			}
+			k += 1
+		}
+	}
+
+	fun Notify(var self, signalId: I64) {
+		self.version += 1
+		self.EnqueueSignalDependents(signalId)
+		if self.batchDepth == 0 && !self.flushing {
+			self.Flush()
+		}
+	}
+
+	fun Flush(var self) {
+		if self.flushing { return }
+		self.flushing = true
+		var rounds = 0
+		for self.pendingEffects.Len() > 0 && rounds < 1000 {
+			var batch: List[I64] = []
+			var i = 0
+			for i < self.pendingEffects.Len() {
+				batch.Push(self.pendingEffects[i])
+				i += 1
+			}
+			self.pendingEffects.Clear()
+			var k = 0
+			for k < batch.Len() {
+				self.RunEffectById(batch[k])
+				k += 1
+			}
+			rounds += 1
+		}
+		self.flushing = false
+	}
+
+	fun RegisterComputedInvalidator(var self, onInvalidate: () -> Unit) -> I64 {
+		let id = self.nextEffectId
+		self.nextEffectId += 1
+		let node = box EffectNode{
+			id: id
+			active: true
+			isComputed: true
+			deps: []
+			run: onInvalidate
+		}
+		self.effects.Set(id, node)
+		id
+	}
+
+	fun UpdateComputedDeps(var self, effectId: I64, newDeps: List[I64]) {
+		match self.effects.Get(effectId) {
+			.Some(node) => {
+				self.UnsubscribeEffect(effectId, node.deps)
+				node.deps = newDeps
+				if node.active {
+					self.SubscribeEffect(effectId, newDeps)
+				}
+			}
+			.None => {}
+		}
+	}
+
+	fun DisposeEffect(var self, effectId: I64) {
+		match self.effects.Get(effectId) {
+			.Some(node) => {
+				node.active = false
+				self.UnsubscribeEffect(effectId, node.deps)
+				node.deps = []
+			}
+			.None => {}
+		}
+	}
+}
+
+def SignalStore {
+	/// Creates a new `SignalStore`.
+	pub fun New() -> SignalStore {
+		SignalStore{
+			state: box SignalStoreState{
+			nextSignalId: 1
+			nextEffectId: 1
+			version: 0
+			batchDepth: 0
+			flushing: false
+			subscribers: Map.New()
+			effects: Map.New()
+			trackingStack: []
+			pendingEffects: []
+		}
+		}
+	}
+
+	/// Returns the monotonically increasing update version across all signals in this store.
+
+	pub fun Version(self) -> I64 {
+		self.state.version
+	}
+
+	/// Creates a new reactive `Signal[T]` in this store with `initial` value.
+
+	pub fun CreateSignal[T](self, initial: T) -> Signal[T] {
+		Signal[T].New(self, initial)
+	}
+
+	/// Creates a lazily memoized `Computed[T]` in this store.
+
+	pub fun CreateComputed[T](self, initial: T, compute: () -> T) -> Computed[T] {
+		Computed[T].New(self, initial, compute)
+	}
+
+	/// Runs `cb` inside a reactive transaction, coalescing notifications until the outer batch ends.
+
+	pub fun Batch(self, cb: () -> Unit) {
+		self.state.batchDepth += 1
+		cb()
+		self.state.batchDepth -= 1
+		if self.state.batchDepth == 0 && !self.state.flushing {
+			self.state.Flush()
+		}
+	}
+
+	/// Registers a reactive effect that runs immediately and re-runs when any read dependency changes.
+
+	pub fun Effect(self, cb: () -> Unit) -> EffectHandle {
+		let id = self.state.nextEffectId
+		self.state.nextEffectId += 1
+		let node = box EffectNode{
+			id: id
+			active: true
+			isComputed: false
+			deps: []
+			run: cb
+		}
+		self.state.effects.Set(id, node)
+		self.state.RunEffectById(id)
+		EffectHandle{ state: self.state; id: id }
+	}
+}
+
+/// Handle returned by `SignalStore.Effect`, allowing disposal to stop further reactive updates.
+pub struct EffectHandle {
+	state: ^SignalStoreState
+	pub id: I64
+}
+
+def EffectHandle {
+	/// Unsubscribes this effect from all tracked dependencies and prevents future runs.
+	pub fun Dispose(self) {
+		self.state.DisposeEffect(self.id)
+	}
+}
+
+/// Top-level helper creating a reactive `EffectHandle` on `store`.
+pub fun CreateEffect(store: SignalStore, cb: () -> Unit) -> EffectHandle {
+	store.Effect(cb)
+}
+
+/// Top-level helper running `cb` inside a reactive batch on `store`.
+pub fun Batch(store: SignalStore, cb: () -> Unit) {
+	store.Batch(cb)
+}
+
+// --- Typed Reactive Signal[T] ---
+
+struct SignalCell[T] {
+	value: T
+}
+
+/// Reactive state container of type `T` with automatic dependency tracking.
+pub struct Signal[T] {
+	state: ^SignalStoreState
+	pub id: I64
+	cell: ^SignalCell[T]
+}
+
+def[T] Signal[T] {
+	/// Creates a new `Signal[T]` registered in `store` with `initial` value.
+	pub fun New(store: SignalStore, initial: T) -> Signal[T] {
+		let id = store.state.AllocSignalId()
+		Signal[T]{
+			state: store.state
+			id: id
+			cell: box SignalCell[T]{ value: initial }
+		}
+	}
+
+	/// Reads the current value and records a dependency if inside an active `Effect` or `Computed`.
+
+	pub fun Get(self) -> T {
+		self.state.Track(self.id)
+		self.cell.value
+	}
+
+	/// Reads the current value without recording a reactive dependency.
+
+	pub fun Peek(self) -> T {
+		self.cell.value
+	}
+
+	/// Replaces the signal's value and notifies all dependent `Computed`s and `Effect`s.
+
+	pub fun Set(self, next: T) {
+		self.cell.value = next
+		self.state.Notify(self.id)
+	}
+
+	/// Updates the signal's value by applying `f` to its current value and notifies dependents.
+
+	pub fun Update(self, f: (T) -> T) {
+		let next = f(self.cell.value)
+		self.Set(next)
+	}
+}
+
+// --- Typed Lazy Memoized Computed[T] ---
+
+struct ComputedCell[T] {
+	dirty: Bool
+	hasValue: Bool
+	value: T
+	compute: () -> T
+	computeCount: I64
+}
+
+/// Lazily memoized derived value that recomputes only when one of its tracked dependencies changes.
+pub struct Computed[T] {
+	state: ^SignalStoreState
+	pub id: I64
+	effectId: I64
+	cell: ^ComputedCell[T]
+}
+
+def[T] Computed[T] {
+	/// Creates a new `Computed[T]` derived from `compute` in `store`.
+	pub fun New(store: SignalStore, initial: T, compute: () -> T) -> Computed[T] {
+		let st = store.state
+		let sigId = st.AllocSignalId()
+		let cell = box ComputedCell[T]{
+			dirty: true
+			hasValue: false
+			value: initial
+			compute: compute
+			computeCount: 0
+		}
+		let effId = st.RegisterComputedInvalidator(() => {
+			if !cell.dirty {
+				cell.dirty = true
+				st.EnqueueSignalDependents(sigId)
+			}
+		})
+		Computed[T]{
+			state: st
+			id: sigId
+			effectId: effId
+			cell: cell
+		}
+	}
+
+	/// Evaluates (if dirty) and returns the cached value, tracking this computed as a dependency.
+
+	pub fun Get(self) -> T {
+		if self.cell.dirty || !self.cell.hasValue {
+			self.state.PushTracking()
+			let fn = self.cell.compute
+			let v = fn()
+			let deps = self.state.PopTracking()
+			self.cell.value = v
+			self.cell.hasValue = true
+			self.cell.dirty = false
+			self.cell.computeCount += 1
+			self.state.UpdateComputedDeps(self.effectId, deps)
+		}
+		self.state.Track(self.id)
+		self.cell.value
+	}
+
+	/// Evaluates (if dirty) and returns the cached value without registering a dependency on callers.
+
+	pub fun Peek(self) -> T {
+		if self.cell.dirty || !self.cell.hasValue {
+			self.state.PushTracking()
+			let fn = self.cell.compute
+			let v = fn()
+			let deps = self.state.PopTracking()
+			self.cell.value = v
+			self.cell.hasValue = true
+			self.cell.dirty = false
+			self.cell.computeCount += 1
+			self.state.UpdateComputedDeps(self.effectId, deps)
+		}
+		self.cell.value
+	}
+
+	/// Returns how many times `compute` has actually executed.
+
+	pub fun ComputeCount(self) -> I64 {
+		self.cell.computeCount
+	}
+
+	/// Unsubscribes this computed node from upstream dependencies.
+
+	pub fun Dispose(self) {
+		self.state.DisposeEffect(self.effectId)
+	}
+}

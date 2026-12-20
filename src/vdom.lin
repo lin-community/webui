@@ -1,0 +1,476 @@
+//! Pure-Lin Virtual DOM representation (`VNode`), fluent HTML builders, and UI event types.
+
+/// HTML attribute name-value pair on a `VElement`.
+pub struct VAttr {
+	pub name: String
+	pub value: String
+}
+
+/// Declarative event binding mapping a DOM event name (e.g. `"click"`) to a handler ID.
+pub struct VEventHandler {
+	pub event: String
+	pub handlerId: String
+}
+
+/// Element node inside a Virtual DOM tree.
+pub struct VElement {
+	pub tag: String
+	pub key: String
+	pub attrs: List[VAttr]
+	pub events: List[VEventHandler]
+	pub children: List[VNode]
+}
+
+/// Virtual DOM node: an HTML element, a text leaf, or a transparent fragment.
+pub enum VNode {
+	Element(VElement)
+	Text(String)
+	Fragment(List[VNode])
+}
+
+/// Event payload dispatched from browser DOM / tests into `AppRuntime`.
+pub struct UiEvent {
+	pub eventType: String
+	pub handlerId: String
+	pub payload: String
+}
+
+fun UpsertVAttr(attrs: List[VAttr], name: String, value: String) -> List[VAttr] {
+	var out: List[VAttr] = []
+	var replaced = false
+	var i = 0
+	for i < attrs.Len() {
+		if attrs[i].name == name {
+			out.Push(VAttr{ name: name; value: value })
+			replaced = true
+		} else {
+			out.Push(attrs[i])
+		}
+		i += 1
+	}
+	if !replaced {
+		out.Push(VAttr{ name: name; value: value })
+	}
+	out
+}
+
+fun AppendVClass(attrs: List[VAttr], cls: String) -> List[VAttr] {
+	if cls.Len() == 0 { return attrs }
+	var out: List[VAttr] = []
+	var found = false
+	var i = 0
+	for i < attrs.Len() {
+		if attrs[i].name == "class" {
+			let existing = attrs[i].value
+			let merged = if existing.Len() == 0 { cls } else { existing + " " + cls }
+			out.Push(VAttr{ name: "class"; value: merged })
+			found = true
+		} else {
+			out.Push(attrs[i])
+		}
+		i += 1
+	}
+	if !found {
+		out.Push(VAttr{ name: "class"; value: cls })
+	}
+	out
+}
+
+fun UpsertVEvent(events: List[VEventHandler], event: String, handlerId: String) -> List[VEventHandler] {
+	var out: List[VEventHandler] = []
+	var replaced = false
+	var i = 0
+	for i < events.Len() {
+		if events[i].event == event {
+			out.Push(VEventHandler{ event: event; handlerId: handlerId })
+			replaced = true
+		} else {
+			out.Push(events[i])
+		}
+		i += 1
+	}
+	if !replaced {
+		out.Push(VEventHandler{ event: event; handlerId: handlerId })
+	}
+	out
+}
+
+/// Flattens nested `VNode.Fragment` children into a flat list of concrete child nodes.
+pub fun FlattenChildren(children: List[VNode]) -> List[VNode] {
+	var out: List[VNode] = []
+	var i = 0
+	for i < children.Len() {
+		match children[i] {
+			.Fragment(inner) => {
+				let flat = FlattenChildren(inner)
+				var j = 0
+				for j < flat.Len() {
+					out.Push(flat[j])
+					j += 1
+				}
+			}
+			.Element(el) => {
+				var nextEl = el
+				nextEl.children = FlattenChildren(el.children)
+				out.Push(.Element(nextEl))
+			}
+			.Text(t) => out.Push(.Text(t))
+		}
+		i += 1
+	}
+	out
+}
+
+/// Normalizes a `VNode` tree by recursively flattening nested fragments inside element children.
+pub fun NormalizeVNode(node: VNode) -> VNode {
+	match node {
+		.Element(el) => {
+			var nextEl = el
+			nextEl.children = FlattenChildren(el.children)
+			.Element(nextEl)
+		}
+		.Fragment(kids) => .Fragment(FlattenChildren(kids))
+		.Text(t) => .Text(t)
+	}
+}
+
+def VNode {
+	/// Sets or replaces an HTML attribute on an element `VNode`.
+	pub fun Attr(self, name: String, value: String) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				next.attrs = UpsertVAttr(el.attrs, name, value)
+				.Element(next)
+			}
+			_ => self
+		}
+	}
+
+	/// Sets the `id` attribute on an element `VNode`.
+
+	pub fun Id(self, id: String) -> VNode {
+		self.Attr("id", id)
+	}
+
+	/// Appends a CSS class name to the element's `class` attribute.
+
+	pub fun Class(self, cls: String) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				next.attrs = AppendVClass(el.attrs, cls)
+				.Element(next)
+			}
+			_ => self
+		}
+	}
+
+	/// Sets the inline `style` attribute on an element `VNode`.
+
+	pub fun Style(self, style: String) -> VNode {
+		self.Attr("style", style)
+	}
+
+	/// Sets the `type` attribute (e.g. for `<input>` or `<button>`).
+
+	pub fun Type(self, kind: String) -> VNode {
+		self.Attr("type", kind)
+	}
+
+	/// Sets the `value` attribute (e.g. for `<input>`).
+
+	pub fun Value(self, val: String) -> VNode {
+		self.Attr("value", val)
+	}
+
+	/// Sets the `placeholder` attribute.
+
+	pub fun Placeholder(self, text: String) -> VNode {
+		self.Attr("placeholder", text)
+	}
+
+	/// Sets or omits the boolean `disabled` attribute.
+
+	pub fun Disabled(self, isDisabled: Bool) -> VNode {
+		if isDisabled {
+			self.Attr("disabled", "disabled")
+		} else {
+			self
+		}
+	}
+
+	/// Sets or omits the boolean `checked` attribute.
+
+	pub fun Checked(self, isChecked: Bool) -> VNode {
+		if isChecked {
+			self.Attr("checked", "checked")
+		} else {
+			self
+		}
+	}
+
+	/// Sets the reconciliation `key` on an element `VNode` for minimal keyed list diffing.
+
+	pub fun Key(self, key: String) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				next.key = key
+				.Element(next)
+			}
+			_ => self
+		}
+	}
+
+	/// Attaches an event handler ID for DOM event `event`.
+
+	pub fun On(self, event: String, handlerId: String) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				next.events = UpsertVEvent(el.events, event, handlerId)
+				.Element(next)
+			}
+			_ => self
+		}
+	}
+
+	/// Attaches a `"click"` event handler ID.
+
+	pub fun OnClick(self, handlerId: String) -> VNode {
+		self.On("click", handlerId)
+	}
+
+	/// Attaches an `"input"` event handler ID.
+
+	pub fun OnInput(self, handlerId: String) -> VNode {
+		self.On("input", handlerId)
+	}
+
+	/// Attaches a `"submit"` event handler ID.
+
+	pub fun OnSubmit(self, handlerId: String) -> VNode {
+		self.On("submit", handlerId)
+	}
+
+	/// Attaches a `"change"` event handler ID.
+
+	pub fun OnChange(self, handlerId: String) -> VNode {
+		self.On("change", handlerId)
+	}
+
+	/// Appends a single child `VNode` to an element or fragment.
+
+	pub fun Child(self, child: VNode) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				next.children.Push(child)
+				.Element(next)
+			}
+			.Fragment(kids) => {
+				var nextKids = kids
+				nextKids.Push(child)
+				.Fragment(nextKids)
+			}
+			_ => self
+		}
+	}
+
+	/// Appends multiple child `VNode` items to an element or fragment.
+
+	pub fun Children(self, more: List[VNode]) -> VNode {
+		match self {
+			.Element(el) => {
+				var next = el
+				var i = 0
+				for i < more.Len() {
+					next.children.Push(more[i])
+					i += 1
+				}
+				.Element(next)
+			}
+			.Fragment(kids) => {
+				var nextKids = kids
+				var i = 0
+				for i < more.Len() {
+					nextKids.Push(more[i])
+					i += 1
+				}
+				.Fragment(nextKids)
+			}
+			_ => self
+		}
+	}
+}
+
+// --- Fluent HTML Element & Leaf Constructors ---
+
+/// Creates an element `VNode` with the given HTML `tag` and `children`.
+pub fun El(tag: String, children: List[VNode]) -> VNode {
+	.Element(VElement{
+		tag: tag
+		key: ""
+		attrs: []
+		events: []
+		children: children
+	})
+}
+
+/// Creates a text leaf `VNode`.
+pub fun Text(text: String) -> VNode {
+	.Text(text)
+}
+
+/// Creates a transparent `Fragment` grouping multiple sibling `VNode`s.
+pub fun Fragment(children: List[VNode]) -> VNode {
+	.Fragment(children)
+}
+
+/// Creates a `<div>` element.
+pub fun Div(children: List[VNode]) -> VNode {
+	El("div", children)
+}
+
+/// Creates a `<span>` element.
+pub fun Span(children: List[VNode]) -> VNode {
+	El("span", children)
+}
+
+/// Creates an `<h1>` element.
+pub fun H1(children: List[VNode]) -> VNode {
+	El("h1", children)
+}
+
+/// Creates an `<h2>` element.
+pub fun H2(children: List[VNode]) -> VNode {
+	El("h2", children)
+}
+
+/// Creates an `<h3>` element.
+pub fun H3(children: List[VNode]) -> VNode {
+	El("h3", children)
+}
+
+/// Creates a `<p>` element.
+pub fun P(children: List[VNode]) -> VNode {
+	El("p", children)
+}
+
+/// Creates a `<button>` element.
+pub fun Button(children: List[VNode]) -> VNode {
+	El("button", children)
+}
+
+/// Creates a void `<input>` element.
+pub fun Input() -> VNode {
+	El("input", [])
+}
+
+/// Creates a `<ul>` element.
+pub fun Ul(children: List[VNode]) -> VNode {
+	El("ul", children)
+}
+
+/// Creates an `<li>` element.
+pub fun Li(children: List[VNode]) -> VNode {
+	El("li", children)
+}
+
+/// Creates an `<a href="...">` anchor element.
+pub fun A(href: String, children: List[VNode]) -> VNode {
+	El("a", children).Attr("href", href)
+}
+
+/// Creates a `<form>` element.
+pub fun Form(children: List[VNode]) -> VNode {
+	El("form", children)
+}
+
+/// Creates a `<section>` element.
+pub fun Section(children: List[VNode]) -> VNode {
+	El("section", children)
+}
+
+/// Creates a `<header>` element.
+pub fun Header(children: List[VNode]) -> VNode {
+	El("header", children)
+}
+
+/// Creates a `<footer>` element.
+pub fun Footer(children: List[VNode]) -> VNode {
+	El("footer", children)
+}
+
+/// Creates a `<main>` element.
+pub fun Main(children: List[VNode]) -> VNode {
+	El("main", children)
+}
+
+/// Creates a `<nav>` element.
+pub fun Nav(children: List[VNode]) -> VNode {
+	El("nav", children)
+}
+
+/// Creates a `<label>` element.
+pub fun Label(children: List[VNode]) -> VNode {
+	El("label", children)
+}
+
+/// Creates a void `<br>` element.
+pub fun Br() -> VNode {
+	El("br", [])
+}
+
+/// Creates a void `<hr>` element.
+pub fun Hr() -> VNode {
+	El("hr", [])
+}
+
+/// Creates a void `<img src="..." alt="...">` element.
+pub fun Img(src: String, alt: String) -> VNode {
+	El("img", []).Attr("src", src).Attr("alt", alt)
+}
+
+/// Creates a void `<meta name="..." content="...">` element.
+pub fun Meta(name: String, content: String) -> VNode {
+	El("meta", []).Attr("name", name).Attr("content", content)
+}
+
+// --- Functional Modifier Wrappers ---
+
+/// Sets an attribute on `node`.
+pub fun Attr(node: VNode, name: String, value: String) -> VNode {
+	node.Attr(name, value)
+}
+
+/// Adds a CSS class to `node`.
+pub fun Class(node: VNode, cls: String) -> VNode {
+	node.Class(cls)
+}
+
+/// Sets inline CSS style on `node`.
+pub fun Style(node: VNode, style: String) -> VNode {
+	node.Style(style)
+}
+
+/// Attaches a click handler ID to `node`.
+pub fun OnClick(node: VNode, handlerId: String) -> VNode {
+	node.OnClick(handlerId)
+}
+
+/// Attaches an input handler ID to `node`.
+pub fun OnInput(node: VNode, handlerId: String) -> VNode {
+	node.OnInput(handlerId)
+}
+
+/// Attaches a submit handler ID to `node`.
+pub fun OnSubmit(node: VNode, handlerId: String) -> VNode {
+	node.OnSubmit(handlerId)
+}
+
+/// Sets the keyed reconciliation key on `node`.
+pub fun Key(node: VNode, key: String) -> VNode {
+	node.Key(key)
+}

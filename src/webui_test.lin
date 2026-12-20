@@ -1,0 +1,308 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun ContainsSub(s: String, sub: String) -> Bool {
+	if sub.Len() == 0 { return true }
+	if sub.Len() > s.Len() { return false }
+	var i = 0
+	for i <= s.Len() - sub.Len() {
+		if s.Slice(i, i + sub.Len()) == sub { return true }
+		i += 1
+	}
+	false
+}
+
+struct CounterCell {
+	value: I64
+}
+
+struct TodoItem {
+	id: I64
+	title: String
+	done: Bool
+}
+
+@Test
+fun TestSignalsComputedBatchAndEffectDispose(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let a = store.CreateSignal(2)
+	let b = store.CreateComputed(0, () => { a.Get() * 3 })
+	let c = store.CreateComputed(0, () => { a.Get() + 10 })
+	let d = store.CreateComputed(0, () => { b.Get() + c.Get() })
+
+	t.Equal(d.Get(), 18)
+	t.Equal(b.ComputeCount(), 1)
+	t.Equal(c.ComputeCount(), 1)
+	t.Equal(d.ComputeCount(), 1)
+
+	// Cached reads must not recompute
+	t.Equal(d.Get(), 18)
+	t.Equal(d.ComputeCount(), 1)
+
+	let runs = box CounterCell{ value: 0 }
+	let lastSum = box CounterCell{ value: 0 }
+	let eff = store.Effect(() => {
+		runs.value += 1
+		lastSum.value = d.Get()
+	})
+	t.Equal(runs.value, 1)
+	t.Equal(lastSum.value, 18)
+
+	// Single update propagates cleanly through diamond graph
+	a.Set(5)
+	t.Equal(runs.value, 2)
+	t.Equal(lastSum.value, 30)
+	t.Equal(b.ComputeCount(), 2)
+	t.Equal(c.ComputeCount(), 2)
+	t.Equal(d.ComputeCount(), 2)
+
+	// Batch coalesces multiple updates into a single effect execution
+	store.Batch(() => {
+		a.Set(6)
+		a.Set(7)
+		a.Update((x) => { x + 3 })
+	})
+	t.Equal(a.Peek(), 10)
+	t.Equal(runs.value, 3)
+	t.Equal(lastSum.value, 50)
+
+	// Dispose stops future effect triggers
+	eff.Dispose()
+	a.Set(20)
+	t.Equal(runs.value, 3)
+	t.Equal(d.Get(), 90)
+}
+
+@Test
+fun TestReactiveCounterComponentLifecycle(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let count = store.CreateSignal(0)
+	let doubled = store.CreateComputed(0, () => { count.Get() * 2 })
+
+	let app = AppRuntime.Mount(store, () => { Section([H1([Text("Counter")]), P([Text("Count: " + I64ToString(count.Get()))]).Class("count"), Span([Text("Double: " + I64ToString(doubled.Get()))]), Button([Text("+1")]).Id("inc").OnClick("btn-inc"), Button([Text("Reset")]).Id("rst").OnClick("btn-reset").Disabled(count.Get() == 0)]).Class("counter-app") })
+
+	app.On("btn-inc", (_) => { count.Update((n) => { n + 1 }) })
+	app.On("btn-reset", (_) => { count.Set(0) })
+
+	t.Equal(app.RenderCount(), 1)
+	t.Equal(app.PendingPatchCount(), 0)
+	t.Assert(ContainsSub(app.RenderHtml(), "<p class=\"count\">Count: 0</p>"))
+	t.Assert(ContainsSub(app.RenderHtml(), "disabled=\"disabled\""))
+
+	// Dispatch click -> increments count -> minimal patches (2 SetText + 1 RemoveAttr("disabled"))
+	t.Assert(app.DispatchEvent("btn-inc", ""))
+	t.Equal(app.RenderCount(), 2)
+	let patches1 = app.TakePatches()
+	t.Equal(patches1.Len(), 3)
+	let p1Json = PatchesToJson(patches1)
+	t.Assert(ContainsSub(p1Json, "\"op\":\"setText\""))
+	t.Assert(ContainsSub(p1Json, "Count: 1"))
+	t.Assert(ContainsSub(p1Json, "Double: 2"))
+	t.Assert(ContainsSub(p1Json, "\"op\":\"removeAttr\""))
+	t.Assert(ContainsSub(app.RenderHtml(), "<p class=\"count\">Count: 1</p>"))
+	t.Assert(!ContainsSub(app.RenderHtml(), "disabled=\"disabled\""))
+
+	// Click again -> ONLY 2 SetText patches (no attribute churn!)
+	t.Assert(app.DispatchEvent("btn-inc", ""))
+	let patches2 = app.TakePatches()
+	t.Equal(patches2.Len(), 2)
+	t.Assert(ContainsSub(app.RenderHtml(), "Double: 4"))
+
+	// Reset -> restores disabled attribute
+	t.Assert(app.DispatchEvent("btn-reset", ""))
+	t.Assert(ContainsSub(app.RenderHtml(), "Count: 0"))
+	t.Assert(ContainsSub(app.RenderHtml(), "disabled=\"disabled\""))
+
+	// Hydratable HTML contains data-lin-on-click
+	let hydHtml = app.RenderHydratableHtml()
+	t.Assert(ContainsSub(hydHtml, "data-lin-on-click=\"btn-inc\""))
+	app.Dispose()
+}
+
+@Test
+fun TestReactiveTodoListLifecycle(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let draft = store.CreateSignal("")
+	let nextId = store.CreateSignal(3)
+	let initialItems: List[TodoItem] = [TodoItem{ id: 1; title: "Write web-api"; done: true }, TodoItem{ id: 2; title: "Write webui"; done: false }]
+	let items = store.CreateSignal(initialItems)
+
+	let app = AppRuntime.Mount(store, () => {
+
+		let list = items.Get()
+		var liNodes: List[VNode] = []
+		var i = 0
+		for i < list.Len() {
+
+			let item = list[i]
+			let keyStr = "todo-" + I64ToString(item.id)
+			let cls = if item.done { "todo done" } else { "todo" }
+			let label = if item.done { "[x] " + item.title } else { "[ ] " + item.title }
+			liNodes.Push(Li([Span([Text(label)]).OnClick("toggle:" + I64ToString(item.id)), Button([Text("Delete")]).OnClick("del:" + I64ToString(item.id))]).Key(keyStr).Class(cls))
+			i += 1
+		}
+		Div([Header([H2([Text("Lin Todos")])]), Form([Input().Type("text").Placeholder("New task").Value(draft.Get()).OnInput("draft-input"), Button([Text("Add")]).Type("submit")]).OnSubmit("todo-add"), Ul(liNodes).Class("todo-list"), Footer([P([Text("Total: " + I64ToString(list.Len()))])])]).Class("todo-app")
+	})
+
+	app.On("draft-input", (ev) => { draft.Set(ev.payload) })
+	app.On("todo-add", (_) => {
+		let title = draft.Peek()
+		if title.Len() > 0 {
+			store.Batch(() => {
+				let id = nextId.Peek()
+				nextId.Set(id + 1)
+				var cur = items.Peek()
+				cur.Push(TodoItem{ id: id; title: title; done: false })
+				items.Set(cur)
+				draft.Set("")
+			})
+		}
+	})
+	app.On("toggle:2", (_) => {
+		var cur = items.Peek()
+		var out: List[TodoItem] = []
+		var i = 0
+		for i < cur.Len() {
+			if cur[i].id == 2 {
+				out.Push(TodoItem{ id: cur[i].id; title: cur[i].title; done: !cur[i].done })
+			} else {
+				out.Push(cur[i])
+			}
+			i += 1
+		}
+		items.Set(out)
+	})
+	app.On("del:1", (_) => {
+		var cur = items.Peek()
+		var out: List[TodoItem] = []
+		var i = 0
+		for i < cur.Len() {
+			if cur[i].id != 1 {
+				out.Push(cur[i])
+			}
+			i += 1
+		}
+		items.Set(out)
+	})
+
+	t.Assert(ContainsSub(app.RenderHtml(), "Total: 2"))
+	t.Assert(ContainsSub(app.RenderHtml(), "[ ] Write webui"))
+
+	// Type draft -> single SetAttr patch on <input>
+	t.Assert(app.DispatchEvent("draft-input", "Ship 0.1.0"))
+	let inputPatches = app.TakePatches()
+	t.Equal(inputPatches.Len(), 1)
+	t.Assert(ContainsSub(PatchesToJson(inputPatches), "\"op\":\"setAttr\""))
+
+	// Submit form -> batched update renders ONCE, emits Create for 3rd <li>, clears input, updates footer!
+	let beforeCount = app.RenderCount()
+	t.Assert(app.DispatchEvent("todo-add", ""))
+	t.Equal(app.RenderCount(), beforeCount + 1)
+	let addJson = app.TakePatchesJson()
+	t.Assert(ContainsSub(addJson, "\"op\":\"create\""))
+	t.Assert(ContainsSub(addJson, "Ship 0.1.0"))
+	t.Assert(ContainsSub(app.RenderHtml(), "Total: 3"))
+
+	// Toggle todo #2 -> updates class & text in place without recreating <li>
+	t.Assert(app.DispatchEvent("toggle:2", ""))
+	let togJson = app.TakePatchesJson()
+	t.Assert(ContainsSub(togJson, "\"op\":\"setAttr\""))
+	t.Assert(ContainsSub(togJson, "\"op\":\"setText\""))
+	t.Assert(!ContainsSub(togJson, "\"op\":\"create\""))
+	t.Assert(ContainsSub(app.RenderHtml(), "[x] Write webui"))
+
+	// Delete todo #1 -> emits Remove patch
+	t.Assert(app.DispatchEvent("del:1", ""))
+	let delJson = app.TakePatchesJson()
+	t.Assert(ContainsSub(delJson, "\"op\":\"remove\""))
+	t.Assert(!ContainsSub(app.RenderHtml(), "Write web-api"))
+	t.Assert(ContainsSub(app.RenderHtml(), "Total: 2"))
+	app.Dispose()
+}
+
+fun MakeKeyedList(keys: List[String]) -> VNode {
+	var kids: List[VNode] = []
+	var i = 0
+	for i < keys.Len() {
+		let k = keys[i]
+		kids.Push(Li([Text("item-" + k)]).Key(k).Attr("data-id", k))
+		i += 1
+	}
+	Ul(kids)
+}
+
+fun AssertDiffRoundTrip(t: ^testing.Test, oldTree: VNode, newTree: VNode) -> List[Patch] {
+	let patches = Diff(oldTree, newTree)
+	let applied = match ApplyPatches(oldTree, patches) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("ApplyPatches failed: " + e)
+			Text("")
+		}
+	}
+	t.Assert(VNodeEquals(applied, newTree), "ApplyPatches(old, Diff(old, new)) must equal new")
+	patches
+}
+
+@Test
+fun TestKeyedListReorderInsertDeleteAndMixedDiffs(t: ^testing.Test) {
+	let base = MakeKeyedList(["a", "b", "c", "d"])
+
+	// 1. Identical tree -> 0 patches
+	let noop = AssertDiffRoundTrip(t, base, MakeKeyedList(["a", "b", "c", "d"]))
+	t.Equal(noop.Len(), 0)
+
+	// 2. Full reversal -> 1 Reorder patch, zero Create/Remove
+	let revPatches = AssertDiffRoundTrip(t, base, MakeKeyedList(["d", "c", "b", "a"]))
+	t.Equal(revPatches.Len(), 1)
+	t.Assert(ContainsSub(PatchesToJson(revPatches), "\"op\":\"reorder\""))
+
+	// 3. Insert at head & middle -> Create patches only
+	let insPatches = AssertDiffRoundTrip(t, base, MakeKeyedList(["x", "a", "b", "y", "c", "d", "z"]))
+	t.Equal(insPatches.Len(), 3)
+
+	// 4. Delete head, middle, tail
+	let delPatches = AssertDiffRoundTrip(t, base, MakeKeyedList(["b"]))
+	t.Equal(delPatches.Len(), 3)
+
+	// 5. Mixed delete + reorder + insert + in-place child text edit
+	let mixedTarget = Ul([Li([Text("item-d-updated")]).Key("d").Attr("data-id", "d").Class("moved"), Li([Text("item-new")]).Key("n").Attr("data-id", "n"), Li([Text("item-b")]).Key("b").Attr("data-id", "b")])
+	let mixedPatches = AssertDiffRoundTrip(t, base, mixedTarget)
+	let mixedJson = PatchesToJson(mixedPatches)
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"remove\""))
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"reorder\""))
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"create\""))
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"setAttr\""))
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"setText\""))
+
+	// 6. Unkeyed fragment flattening & tag replacement
+	let oldFrag = Div([Fragment([P([Text("one")]), Span([Text("two")])])])
+	let newFrag = Div([A("https://linlang.dev", [Text("one")]).Class("link")])
+	let fragPatches = AssertDiffRoundTrip(t, oldFrag, newFrag)
+	t.Assert(fragPatches.Len() >= 2)
+}
+
+@Test
+fun TestSsrHtmlAndStrictXssEscaping(t: ^testing.Test) {
+	let maliciousText = "<script>alert('xss' & \"boom\")</script>"
+	let maliciousAttr = "\" onmouseover=\"alert(1)\" data-x='<tag>'"
+	let page = Div([H1([Text(maliciousText)]), A(maliciousAttr, [Text("Safe Link")]).Attr("title", "a & b < c > d 'e' \"f\""), Input().Type("text").Value(maliciousAttr), Br(), Img("/logo.png", "Lin \"Logo\" & <Mark>")])
+
+	let html = RenderToHtml(page)
+	t.Assert(!ContainsSub(html, "<script>"))
+	t.Assert(ContainsSub(html, "&lt;script&gt;alert(&#39;xss&#39; &amp; &quot;boom&quot;)&lt;/script&gt;"))
+	t.Assert(ContainsSub(html, "href=\"&quot; onmouseover=&quot;alert(1)&quot; data-x=&#39;&lt;tag&gt;&#39;\""))
+	t.Assert(!ContainsSub(html, "</input>"))
+	t.Assert(!ContainsSub(html, "</br>"))
+	t.Assert(!ContainsSub(html, "</img>"))
+	t.Assert(ContainsSub(html, "<br>"))
+	t.Assert(ContainsSub(html, "<img src=\"/logo.png\" alt=\"Lin &quot;Logo&quot; &amp; &lt;Mark&gt;\">"))
+
+	let doc = RenderDocument("Lin <WebUI> & 'SSR'", [Meta("viewport", "width=device-width, initial-scale=1")], P([Text("Ready")]))
+	t.Assert(ContainsSub(doc, "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"))
+	t.Assert(ContainsSub(doc, "<title>Lin &lt;WebUI&gt; &amp; &#39;SSR&#39;</title>"))
+	t.Assert(ContainsSub(doc, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"))
+	t.Assert(!ContainsSub(doc, "</meta>"))
+	t.Assert(ContainsSub(doc, "<body><p>Ready</p></body></html>"))
+}
