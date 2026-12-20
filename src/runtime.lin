@@ -7,6 +7,7 @@ struct AppRuntimeState {
 	pendingPatches: List[Patch]
 	handlers: Map[String, (UiEvent) -> Unit]
 	effect: ?EffectHandle
+	disposed: Bool
 }
 
 /// Reactive application runtime connecting a `SignalStore`, component render function, event bus, and VDOM patch stream.
@@ -24,32 +25,36 @@ def AppRuntime {
 			pendingPatches: []
 			handlers: Map.New()
 			effect: .None
+			disposed: false
 		}
 		let eff = store.Effect(() => {
-			let nextTree = NormalizeVNode(render())
-			if !st.hasTree {
-				st.tree = nextTree
-				st.hasTree = true
-			} else {
-				let patches = DiffNormalized(st.tree, nextTree)
-				if patches.Len() > 0 {
+			if !st.disposed {
+				let nextTree = NormalizeVNode(render())
+				if !st.hasTree {
 					st.tree = nextTree
-					var i = 0
-					for i < patches.Len() {
-						st.pendingPatches.Push(patches[i])
-						i += 1
+					st.hasTree = true
+				} else {
+					let patches = DiffNormalized(st.tree, nextTree)
+					if patches.Len() > 0 {
+						st.tree = nextTree
+						var i = 0
+						for i < patches.Len() {
+							st.pendingPatches.Push(patches[i])
+							i += 1
+						}
 					}
 				}
+				st.renderCount += 1
 			}
-			st.renderCount += 1
 		})
 		st.effect = .Some(eff)
 		AppRuntime{ state: st }
 	}
 
-	/// Registers an event handler callback for `handlerId`.
+	/// Registers an event handler callback for `handlerId`. Ignored after `Dispose`/`Unmount`.
 
 	pub fun On(self, handlerId: String, handler: (UiEvent) -> Unit) {
+		if self.state.disposed { return }
 		self.state.handlers.Set(handlerId, handler)
 	}
 
@@ -68,6 +73,7 @@ def AppRuntime {
 	/// Dispatches a typed `UiEvent` to its registered callback, returning `true` if handled.
 
 	pub fun Dispatch(self, ev: UiEvent) -> Bool {
+		if self.state.disposed { return false }
 		match self.state.handlers.Get(ev.handlerId) {
 			.Some(cb) => {
 				cb(ev)
@@ -107,6 +113,18 @@ def AppRuntime {
 		self.state.renderCount
 	}
 
+	/// Returns how many event handlers are currently registered on this runtime.
+
+	pub fun HandlerCount(self) -> I64 {
+		self.state.handlers.Len()
+	}
+
+	/// Returns `true` once this runtime has been disposed/unmounted.
+
+	pub fun IsDisposed(self) -> Bool {
+		self.state.disposed
+	}
+
 	/// Returns the number of queued minimal patches awaiting flush to the browser DOM.
 
 	pub fun PendingPatchCount(self) -> I64 {
@@ -128,9 +146,12 @@ def AppRuntime {
 		PatchesToJson(patches)
 	}
 
-	/// Unmounts the reactive render effect and clears handlers.
+	/// Unmounts the reactive render effect, clears handlers, and drops undrained patches.
+	/// Safe to call multiple times; after disposal the runtime never renders or dispatches again.
 
 	pub fun Dispose(self) {
+		if self.state.disposed { return }
+		self.state.disposed = true
 		match self.state.effect {
 			.Some(eff) => {
 				eff.Dispose()
@@ -139,5 +160,12 @@ def AppRuntime {
 			.None => {}
 		}
 		self.state.handlers = Map.New()
+		self.state.pendingPatches = []
+	}
+
+	/// Alias for `Dispose`, emphasizing component unmount cleanup.
+
+	pub fun Unmount(self) {
+		self.Dispose()
 	}
 }

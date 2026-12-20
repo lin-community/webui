@@ -13,7 +13,7 @@ Add `webui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-webui = "0.1.0"
+webui = "0.1.1"
 ```
 
 ## Quick Start
@@ -39,6 +39,30 @@ store.Batch { =>
 
 eff.Dispose()
 ```
+
+### Cleanup & Disposal
+
+All reactive resources release their subscriptions on disposal so repeated mount/unmount cycles do not leak:
+
+```lin
+let store = webui.SignalStore.New()
+let count = store.CreateSignal(0)
+
+let app = webui.AppRuntime.Mount(store) { =>
+	webui.P([webui.Text(I64ToString(count.Get()))])
+}
+
+// effect subscriptions, handlers and queued patches are released:
+app.Dispose() // alias: app.Unmount()
+app.IsDisposed()    // true; further On/Dispatch/render calls are inert
+
+// Inspect subscriber/effect bookkeeping:
+count.SubscriberCount()      // 0 after app.Dispose()
+store.ActiveEffectCount()    // 0 when no Effect/Computed remains
+store.TrackedSignalCount()   // 0 when no signal has subscribers
+```
+
+`EffectHandle.Dispose()` (idempotent), `Computed.Dispose()`, and `AppRuntime.Dispose()`/`Unmount()` all drop empty subscriber buckets, queued pending effects, and effect nodes; `Signal[T]` / `Computed[T]` expose `SubscriberCount()`, `EffectHandle` exposes `IsActive()`, and `Computed[T]` exposes `IsDisposed()` for leak checks.
 
 ### 2. Reactive Component & Minimal VDOM Diffing
 
@@ -93,7 +117,12 @@ mountJsApp(document.getElementById('app'), app)
 
 // Or hydrate SSR HTML rendered by RenderToHydratableHtml():
 mountJsApp(document.getElementById('app'), app, { hydrate: true })
+
+// The returned client can unmount cleanly, detaching all DOM event listeners:
+// client.unmount() (alias: client.dispose())
 ```
+
+`LinWebUiClient` detaches listeners for removed/replaced DOM subtrees (`remove` / `replace` patches), on re-`mount`/re-`hydrate`, and on `unmount()`; `mountJsApp`/`mountWasmApp` return the client so you can call `client.unmount()` when tearing down.
 
 ### Option B: `--target wasm32-none`
 

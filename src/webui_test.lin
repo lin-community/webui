@@ -17,6 +17,10 @@ struct CounterCell {
 	value: I64
 }
 
+struct EffectSlot {
+	handle: ?EffectHandle
+}
+
 struct TodoItem {
 	id: I64
 	title: String
@@ -378,6 +382,156 @@ fun TestDynamicSignalDepsAndLargeKeyedDiff(t: ^testing.Test) {
 	let newList = MakeKeyedList(newKeys)
 	let patches = AssertDiffRoundTrip(t, oldList, newList)
 	t.Assert(patches.Len() > 0)
+}
+
+@Test
+fun TestEffectAndComputedDisposeReleaseSubscriptions(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let a = store.CreateSignal(1)
+	let b = store.CreateSignal(2)
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+
+	// Subscriptions are deduplicated (a read twice -> 1) and released on Dispose
+	let runs = box CounterCell{ value: 0 }
+	let eff = store.Effect(() => {
+		runs.value += 1
+		_ = a.Get() + a.Get() + b.Get()
+	})
+	t.Equal(eff.IsActive(), true)
+	t.Equal(store.ActiveEffectCount(), 1)
+	t.Equal(store.TrackedSignalCount(), 2)
+	t.Equal(a.SubscriberCount(), 1)
+	t.Equal(b.SubscriberCount(), 1)
+
+	eff.Dispose()
+	eff.Dispose()
+	t.Equal(eff.IsActive(), false)
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(a.SubscriberCount(), 0)
+	t.Equal(b.SubscriberCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+	a.Set(10)
+	b.Set(20)
+	t.Equal(runs.value, 1)
+
+	// An effect that disposes itself mid-run must not leave subscriptions behind
+	let toggle = store.CreateSignal(true)
+	let c = store.CreateSignal(0)
+	let slot = box EffectSlot{ handle: .None }
+	let selfRuns = box CounterCell{ value: 0 }
+	let selfEff = store.Effect(() => {
+		selfRuns.value += 1
+		if toggle.Get() {
+			_ = c.Get()
+		} else {
+			match slot.handle {
+				.Some(h) => h.Dispose()
+				.None => {}
+			}
+		}
+	})
+	slot.handle = .Some(selfEff)
+	t.Equal(c.SubscriberCount(), 1)
+	t.Equal(toggle.SubscriberCount(), 1)
+	toggle.Set(false)
+	t.Equal(selfRuns.value, 2)
+	t.Equal(selfEff.IsActive(), false)
+	t.Equal(toggle.SubscriberCount(), 0)
+	t.Equal(c.SubscriberCount(), 0)
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+	toggle.Set(true)
+	c.Set(7)
+	t.Equal(selfRuns.value, 2)
+
+	// Disposing a Computed releases its upstream invalidator and downstream subscribers
+	let base = store.CreateSignal(3)
+	let comp = store.CreateComputed(0, () => { base.Get() * 2 })
+	let downstream = box CounterCell{ value: 0 }
+	let deff = store.Effect(() => {
+		downstream.value = comp.Get()
+	})
+	t.Equal(downstream.value, 6)
+	t.Equal(comp.IsDisposed(), false)
+	t.Equal(base.SubscriberCount(), 1)
+	t.Equal(comp.SubscriberCount(), 1)
+	t.Equal(store.ActiveEffectCount(), 2)
+	comp.Dispose()
+	comp.Dispose()
+	t.Equal(comp.IsDisposed(), true)
+	t.Equal(base.SubscriberCount(), 0)
+	t.Equal(comp.SubscriberCount(), 0)
+	t.Equal(store.ActiveEffectCount(), 1)
+	base.Set(9)
+	t.Equal(downstream.value, 6)
+	deff.Dispose()
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+}
+
+@Test
+fun TestAppRuntimeRepeatedMountUnmountCleanup(t: ^testing.Test) {
+	let store = SignalStore.New()
+	let count = store.CreateSignal(0)
+
+	var cycle = 0
+	for cycle < 4 {
+		count.Set(0)
+		let app = AppRuntime.Mount(store, () => { Section([P([Text("Count: " + I64ToString(count.Get()))]).Class("count"), Button([Text("+1")]).OnClick("inc")]).Class("app") })
+		t.Equal(store.ActiveEffectCount(), 1)
+		t.Equal(count.SubscriberCount(), 1)
+		t.Equal(app.IsDisposed(), false)
+		app.On("inc", (_) => { count.Update((n) => { n + 1 }) })
+		app.On("noop", (_) => {})
+		t.Equal(app.HandlerCount(), 2)
+		t.Assert(app.DispatchEvent("inc", ""))
+		t.Equal(count.Peek(), 1)
+		t.Equal(app.RenderCount(), 2)
+		t.Equal(app.PendingPatchCount(), 1)
+
+		app.Dispose()
+		t.Equal(app.IsDisposed(), true)
+		t.Equal(app.HandlerCount(), 0)
+		t.Equal(app.PendingPatchCount(), 0)
+		t.Equal(store.ActiveEffectCount(), 0)
+		t.Equal(count.SubscriberCount(), 0)
+		t.Equal(store.TrackedSignalCount(), 0)
+
+		// Dispose is idempotent and terminal: no handler registration, dispatch, or re-render afterwards
+		app.Dispose()
+		app.Unmount()
+		t.Assert(!app.DispatchEvent("inc", ""))
+		app.On("inc", (_) => { count.Set(999) })
+		t.Equal(app.HandlerCount(), 0)
+		t.Assert(!app.Dispatch(UiEvent{ eventType: "click"; handlerId: "inc"; payload: "" }))
+		count.Set(42)
+		t.Equal(app.RenderCount(), 2)
+		t.Equal(app.PendingPatchCount(), 0)
+		t.Equal(count.Peek(), 42)
+		cycle += 1
+	}
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(count.SubscriberCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
+
+	// Disposing one runtime must not tear down another runtime sharing the same store
+	let shared = store.CreateSignal(0)
+	let appA = AppRuntime.Mount(store, () => { P([Text("A: " + I64ToString(shared.Get()))]) })
+	let appB = AppRuntime.Mount(store, () => { P([Text("B: " + I64ToString(shared.Get()))]) })
+	t.Equal(shared.SubscriberCount(), 2)
+	t.Equal(store.ActiveEffectCount(), 2)
+	appA.Dispose()
+	t.Equal(shared.SubscriberCount(), 1)
+	t.Equal(store.ActiveEffectCount(), 1)
+	shared.Set(7)
+	t.Equal(appA.RenderCount(), 1)
+	t.Equal(appB.RenderCount(), 2)
+	t.Assert(ContainsSub(appB.RenderHtml(), "B: 7"))
+	appB.Dispose()
+	t.Equal(shared.SubscriberCount(), 0)
+	t.Equal(store.ActiveEffectCount(), 0)
+	t.Equal(store.TrackedSignalCount(), 0)
 }
 
 @Bench

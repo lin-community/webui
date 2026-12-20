@@ -10,6 +10,7 @@ export class LinWebUiClient {
     this.onEvent = onEvent
     this.rootNode = null
     this.listenerRegistry = new WeakMap()
+    this.listenerRoots = new Set()
   }
 
   /**
@@ -17,6 +18,7 @@ export class LinWebUiClient {
    */
   mount(vnodeOrJson) {
     const vnode = typeof vnodeOrJson === 'string' ? JSON.parse(vnodeOrJson) : vnodeOrJson
+    this.detachAllListeners()
     this.container.textContent = ''
     this.rootNode = this.createDomNode(vnode)
     this.container.appendChild(this.rootNode)
@@ -28,10 +30,28 @@ export class LinWebUiClient {
    * Binds DOM event listeners from `data-lin-on-<event>="<handlerId>"` attributes.
    */
   hydrate() {
+    this.detachAllListeners()
     this.rootNode = this.container.firstChild
     if (!this.rootNode) return null
     this.hydrateSubtree(this.rootNode)
     return this.rootNode
+  }
+
+  /**
+   * Unmounts the current tree: removes every bound DOM event listener, clears the container, and
+   * resets the root node. Safe to call repeatedly or before any `mount`/`hydrate`.
+   */
+  unmount() {
+    this.detachAllListeners()
+    this.rootNode = null
+    if (this.container) {
+      this.container.textContent = ''
+    }
+  }
+
+  /** Alias for `unmount()` matching the Lin-side `AppRuntime.Dispose()` naming. */
+  dispose() {
+    this.unmount()
   }
 
   hydrateSubtree(node) {
@@ -123,6 +143,7 @@ export class LinWebUiClient {
       }
     }
     map.set(eventName, listener)
+    this.listenerRoots.add(el)
     el.addEventListener(eventName, listener)
   }
 
@@ -134,6 +155,45 @@ export class LinWebUiClient {
       el.removeEventListener(eventName, prev)
       map.delete(eventName)
     }
+    if (map.size === 0) {
+      this.listenerRegistry.delete(el)
+      this.listenerRoots.delete(el)
+    }
+  }
+
+  /** Detaches all listeners registered on `el`, returning them to the garbage collector. */
+  detachElement(el) {
+    const map = this.listenerRegistry.get(el)
+    if (map) {
+      for (const [eventName, listener] of map) {
+        el.removeEventListener(eventName, listener)
+      }
+      map.clear()
+      this.listenerRegistry.delete(el)
+    }
+    this.listenerRoots.delete(el)
+  }
+
+  /** Detaches listeners for `node` and every descendant before it leaves the DOM. */
+  detachSubtree(node) {
+    if (!node) return
+    if (node.nodeType === 1) {
+      this.detachElement(node)
+    }
+    const children = node.childNodes
+    if (children) {
+      for (let i = 0; i < children.length; i++) {
+        this.detachSubtree(children[i])
+      }
+    }
+  }
+
+  /** Detaches every listener ever attached by this client (used by mount/hydrate/unmount). */
+  detachAllListeners() {
+    for (const el of Array.from(this.listenerRoots)) {
+      this.detachElement(el)
+    }
+    this.listenerRoots.clear()
   }
 
   resolveNode(path) {
@@ -162,6 +222,7 @@ export class LinWebUiClient {
       case 'create': {
         const newNode = this.createDomNode(patch.node)
         if (path.length === 0) {
+          this.detachAllListeners()
           this.container.textContent = ''
           this.rootNode = newNode
           this.container.appendChild(newNode)
@@ -180,14 +241,19 @@ export class LinWebUiClient {
         const idx = path[path.length - 1]
         if (!parent) return
         const target = parent.childNodes[idx]
-        if (target) parent.removeChild(target)
+        if (target) {
+          this.detachSubtree(target)
+          parent.removeChild(target)
+        }
         break
       }
       case 'replace': {
         const newNode = this.createDomNode(patch.node)
         if (path.length === 0) {
-          if (this.rootNode && this.rootNode.parentNode) {
-            this.rootNode.parentNode.replaceChild(newNode, this.rootNode)
+          const oldRoot = this.rootNode
+          this.detachAllListeners()
+          if (oldRoot && oldRoot.parentNode) {
+            oldRoot.parentNode.replaceChild(newNode, oldRoot)
           } else {
             this.container.textContent = ''
             this.container.appendChild(newNode)
@@ -197,6 +263,7 @@ export class LinWebUiClient {
         }
         const target = this.resolveNode(path)
         if (target && target.parentNode) {
+          this.detachSubtree(target)
           target.parentNode.replaceChild(newNode, target)
         }
         break

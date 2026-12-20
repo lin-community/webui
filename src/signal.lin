@@ -16,6 +16,7 @@ struct SignalStoreState {
 	version: I64
 	batchDepth: I64
 	flushing: Bool
+	liveEffects: I64
 	subscribers: Map[I64, List[I64]]
 	effects: Map[I64, ^EffectNode]
 	trackingStack: List[List[I64]]
@@ -106,10 +107,41 @@ def SignalStoreState {
 			.Some(existing) => {
 				var list = existing
 				if ListRemoveI64InPlace(var list, effectId) {
-					self.subscribers.Set(sigId, list)
+					if list.Len() == 0 {
+						// Drop empty subscriber buckets so signals do not leak map entries after unmount/dispose.
+						_ = self.subscribers.Delete(sigId)
+					} else {
+						self.subscribers.Set(sigId, list)
+					}
 				}
 			}
 			.None => {}
+		}
+	}
+
+	fun ClearSubscribers(var self, sigId: I64) {
+		_ = self.subscribers.Delete(sigId)
+	}
+
+	fun SubscriberCount(self, sigId: I64) -> I64 {
+		match self.subscribers.Get(sigId) {
+			.Some(list) => list.Len()
+			.None => 0
+		}
+	}
+
+	fun TrackedSignalCount(self) -> I64 {
+		self.subscribers.Len()
+	}
+
+	fun ActiveEffectCount(self) -> I64 {
+		self.liveEffects
+	}
+
+	fun IsEffectActive(self, effectId: I64) -> Bool {
+		match self.effects.Get(effectId) {
+			.Some(node) => node.active
+			.None => false
 		}
 	}
 
@@ -247,6 +279,7 @@ def SignalStoreState {
 			run: onInvalidate
 		}
 		self.effects.Set(id, node)
+		self.liveEffects += 1
 		id
 	}
 
@@ -268,9 +301,21 @@ def SignalStoreState {
 	fun DisposeEffect(var self, effectId: I64) {
 		match self.effects.Get(effectId) {
 			.Some(node) => {
+				let wasActive = node.active
 				node.active = false
 				self.UnsubscribeEffect(effectId, node.deps)
 				node.deps = []
+				// Remove queued work and the node itself so disposed effects cannot leak.
+				_ = self.pendingSet.Delete(effectId)
+				if ListContainsI64(self.pendingEffects, effectId) {
+					var pending = self.pendingEffects
+					_ = ListRemoveI64InPlace(var pending, effectId)
+					self.pendingEffects = pending
+				}
+				_ = self.effects.Delete(effectId)
+				if wasActive && self.liveEffects > 0 {
+					self.liveEffects -= 1
+				}
 			}
 			.None => {}
 		}
@@ -287,6 +332,7 @@ def SignalStore {
 			version: 0
 			batchDepth: 0
 			flushing: false
+			liveEffects: 0
 			subscribers: Map.New()
 			effects: Map.New()
 			trackingStack: []
@@ -301,6 +347,18 @@ def SignalStore {
 
 	pub fun Version(self) -> I64 {
 		self.state.version
+	}
+
+	/// Returns how many live `Effect` / `Computed` nodes are currently registered in this store.
+
+	pub fun ActiveEffectCount(self) -> I64 {
+		self.state.ActiveEffectCount()
+	}
+
+	/// Returns how many signals currently have at least one live subscriber.
+
+	pub fun TrackedSignalCount(self) -> I64 {
+		self.state.TrackedSignalCount()
 	}
 
 	/// Creates a new reactive `Signal[T]` in this store with `initial` value.
@@ -339,6 +397,7 @@ def SignalStore {
 			run: cb
 		}
 		self.state.effects.Set(id, node)
+		self.state.liveEffects += 1
 		self.state.RunEffectById(id)
 		EffectHandle{ state: self.state; id: id }
 	}
@@ -352,8 +411,14 @@ pub struct EffectHandle {
 
 def EffectHandle {
 	/// Unsubscribes this effect from all tracked dependencies and prevents future runs.
+	/// Safe to call multiple times; a disposed handle cannot be reactivated.
 	pub fun Dispose(self) {
 		self.state.DisposeEffect(self.id)
+	}
+
+	/// Returns `true` while this effect is still registered and reacting to dependency changes.
+	pub fun IsActive(self) -> Bool {
+		self.state.IsEffectActive(self.id)
 	}
 }
 
@@ -416,6 +481,12 @@ def[T] Signal[T] {
 	pub fun Update(self, f: (T) -> T) {
 		let next = f(self.cell.value)
 		self.Set(next)
+	}
+
+	/// Returns how many live effects/computeds are currently subscribed to this signal.
+
+	pub fun SubscriberCount(self) -> I64 {
+		self.state.SubscriberCount(self.id)
 	}
 }
 
@@ -498,9 +569,22 @@ def[T] Computed[T] {
 		self.cell.computeCount
 	}
 
-	/// Unsubscribes this computed node from upstream dependencies.
+	/// Returns how many live effects are currently subscribed to this computed.
+
+	pub fun SubscriberCount(self) -> I64 {
+		self.state.SubscriberCount(self.id)
+	}
+
+	/// Returns `true` once this computed has been disposed (no longer invalidated by upstream changes).
+
+	pub fun IsDisposed(self) -> Bool {
+		!self.state.IsEffectActive(self.effectId)
+	}
+
+	/// Unsubscribes this computed node from upstream dependencies and drops downstream subscriber entries.
 
 	pub fun Dispose(self) {
 		self.state.DisposeEffect(self.effectId)
+		self.state.ClearSubscribers(self.id)
 	}
 }
