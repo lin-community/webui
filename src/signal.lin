@@ -1,5 +1,7 @@
 //! Pure-Lin fine-grained reactivity: `SignalStore`, `Signal[T]`, `Computed[T]`, `Effect`, and batched updates.
 
+const MAX_SIGNAL_FLUSH_ROUNDS: I64 = 1000
+
 struct EffectNode {
 	id: I64
 	active: Bool
@@ -18,6 +20,8 @@ struct SignalStoreState {
 	effects: Map[I64, ^EffectNode]
 	trackingStack: List[List[I64]]
 	pendingEffects: List[I64]
+	pendingSet: Map[I64, Bool]
+	flushScratch: List[I64]
 }
 
 /// Central reactive runtime handle tracking dependencies, computed memos, effects, and batches.
@@ -34,16 +38,37 @@ fun ListContainsI64(list: List[I64], target: I64) -> Bool {
 	false
 }
 
-fun ListRemoveI64(list: List[I64], target: I64) -> List[I64] {
-	var out: List[I64] = []
-	var i = 0
-	for i < list.Len() {
-		if list[i] != target {
-			out.Push(list[i])
+fun ListRemoveI64InPlace(var list: List[I64], target: I64) -> Bool {
+	let n = list.Len()
+	var write = 0
+	var read = 0
+	var removed = false
+	for read < n {
+		let v = list[read]
+		if v == target {
+			removed = true
+		} else {
+			if write != read {
+				list.Set(write, v)
+			}
+			write += 1
 		}
+		read += 1
+	}
+	for list.Len() > write {
+		_ = list.Pop()
+	}
+	removed
+}
+
+fun DepsEqual(a: List[I64], b: List[I64]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
 		i += 1
 	}
-	out
+	true
 }
 
 def SignalStoreState {
@@ -76,34 +101,54 @@ def SignalStoreState {
 		self.trackingStack.Pop()
 	}
 
+	fun UnsubscribeOne(var self, effectId: I64, sigId: I64) {
+		match self.subscribers.Get(sigId) {
+			.Some(existing) => {
+				var list = existing
+				if ListRemoveI64InPlace(var list, effectId) {
+					self.subscribers.Set(sigId, list)
+				}
+			}
+			.None => {}
+		}
+	}
+
+	fun SubscribeOne(var self, effectId: I64, sigId: I64) {
+		var list: List[I64] = match self.subscribers.Get(sigId) {
+			.Some(existing) => existing
+			.None => []
+		}
+		if !ListContainsI64(list, effectId) {
+			list.Push(effectId)
+			self.subscribers.Set(sigId, list)
+		}
+	}
+
 	fun UnsubscribeEffect(var self, effectId: I64, deps: List[I64]) {
 		var i = 0
 		for i < deps.Len() {
-			let sigId = deps[i]
-			match self.subscribers.Get(sigId) {
-				.Some(list) => {
-					let next = ListRemoveI64(list, effectId)
-					self.subscribers.Set(sigId, next)
-				}
-				.None => {}
-			}
+			self.UnsubscribeOne(effectId, deps[i])
 			i += 1
 		}
 	}
 
-	fun SubscribeEffect(var self, effectId: I64, deps: List[I64]) {
+	fun ReconcileEffectDeps(var self, effectId: I64, oldDeps: List[I64], newDeps: List[I64]) {
+		if DepsEqual(oldDeps, newDeps) { return }
 		var i = 0
-		for i < deps.Len() {
-			let sigId = deps[i]
-			var list: List[I64] = match self.subscribers.Get(sigId) {
-				.Some(existing) => existing
-				.None => []
-			}
-			if !ListContainsI64(list, effectId) {
-				list.Push(effectId)
-				self.subscribers.Set(sigId, list)
+		for i < oldDeps.Len() {
+			let sigId = oldDeps[i]
+			if !ListContainsI64(newDeps, sigId) {
+				self.UnsubscribeOne(effectId, sigId)
 			}
 			i += 1
+		}
+		var j = 0
+		for j < newDeps.Len() {
+			let sigId = newDeps[j]
+			if !ListContainsI64(oldDeps, sigId) {
+				self.SubscribeOne(effectId, sigId)
+			}
+			j += 1
 		}
 	}
 
@@ -113,15 +158,17 @@ def SignalStoreState {
 			.None => return
 		}
 		if !node.active { return }
-		self.UnsubscribeEffect(effectId, node.deps)
-		node.deps = []
+		let oldDeps = node.deps
 		self.PushTracking()
 		let fn = node.run
 		fn()
 		let newDeps = self.PopTracking()
 		if node.active {
+			self.ReconcileEffectDeps(effectId, oldDeps, newDeps)
 			node.deps = newDeps
-			self.SubscribeEffect(effectId, newDeps)
+		} else {
+			self.UnsubscribeEffect(effectId, oldDeps)
+			node.deps = []
 		}
 	}
 
@@ -145,7 +192,8 @@ def SignalStoreState {
 						if node.isComputed {
 							let inv = node.run
 							inv()
-						} else if !ListContainsI64(self.pendingEffects, eid) {
+						} else if !self.pendingSet.Has(eid) {
+							self.pendingSet.Set(eid, true)
 							self.pendingEffects.Push(eid)
 						}
 					}
@@ -168,17 +216,19 @@ def SignalStoreState {
 		if self.flushing { return }
 		self.flushing = true
 		var rounds = 0
-		for self.pendingEffects.Len() > 0 && rounds < 1000 {
-			var batch: List[I64] = []
+		for self.pendingEffects.Len() > 0 && rounds < MAX_SIGNAL_FLUSH_ROUNDS {
+			self.flushScratch.Clear()
 			var i = 0
 			for i < self.pendingEffects.Len() {
-				batch.Push(self.pendingEffects[i])
+				let eid = self.pendingEffects[i]
+				self.flushScratch.Push(eid)
+				_ = self.pendingSet.Delete(eid)
 				i += 1
 			}
 			self.pendingEffects.Clear()
 			var k = 0
-			for k < batch.Len() {
-				self.RunEffectById(batch[k])
+			for k < self.flushScratch.Len() {
+				self.RunEffectById(self.flushScratch[k])
 				k += 1
 			}
 			rounds += 1
@@ -203,10 +253,12 @@ def SignalStoreState {
 	fun UpdateComputedDeps(var self, effectId: I64, newDeps: List[I64]) {
 		match self.effects.Get(effectId) {
 			.Some(node) => {
-				self.UnsubscribeEffect(effectId, node.deps)
-				node.deps = newDeps
 				if node.active {
-					self.SubscribeEffect(effectId, newDeps)
+					self.ReconcileEffectDeps(effectId, node.deps, newDeps)
+					node.deps = newDeps
+				} else {
+					self.UnsubscribeEffect(effectId, node.deps)
+					node.deps = []
 				}
 			}
 			.None => {}
@@ -239,6 +291,8 @@ def SignalStore {
 			effects: Map.New()
 			trackingStack: []
 			pendingEffects: []
+			pendingSet: Map.New()
+			flushScratch: []
 		}
 		}
 	}
@@ -409,9 +463,7 @@ def[T] Computed[T] {
 		}
 	}
 
-	/// Evaluates (if dirty) and returns the cached value, tracking this computed as a dependency.
-
-	pub fun Get(self) -> T {
+	fun EnsureEvaluated(self) {
 		if self.cell.dirty || !self.cell.hasValue {
 			self.state.PushTracking()
 			let fn = self.cell.compute
@@ -423,6 +475,12 @@ def[T] Computed[T] {
 			self.cell.computeCount += 1
 			self.state.UpdateComputedDeps(self.effectId, deps)
 		}
+	}
+
+	/// Evaluates (if dirty) and returns the cached value, tracking this computed as a dependency.
+
+	pub fun Get(self) -> T {
+		self.EnsureEvaluated()
 		self.state.Track(self.id)
 		self.cell.value
 	}
@@ -430,17 +488,7 @@ def[T] Computed[T] {
 	/// Evaluates (if dirty) and returns the cached value without registering a dependency on callers.
 
 	pub fun Peek(self) -> T {
-		if self.cell.dirty || !self.cell.hasValue {
-			self.state.PushTracking()
-			let fn = self.cell.compute
-			let v = fn()
-			let deps = self.state.PopTracking()
-			self.cell.value = v
-			self.cell.hasValue = true
-			self.cell.dirty = false
-			self.cell.computeCount += 1
-			self.state.UpdateComputedDeps(self.effectId, deps)
-		}
+		self.EnsureEvaluated()
 		self.cell.value
 	}
 

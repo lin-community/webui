@@ -31,16 +31,9 @@ def AppRuntime {
 				st.tree = nextTree
 				st.hasTree = true
 			} else {
-				let patches = Diff(st.tree, nextTree)
+				let patches = DiffNormalized(st.tree, nextTree)
 				if patches.Len() > 0 {
-					match ApplyPatches(st.tree, patches) {
-						.Ok(patched) => {
-							st.tree = patched
-						}
-						.Err(_) => {
-							st.tree = nextTree
-						}
-					}
+					st.tree = nextTree
 					var i = 0
 					for i < patches.Len() {
 						st.pendingPatches.Push(patches[i])
@@ -123,13 +116,8 @@ def AppRuntime {
 	/// Drains and returns all pending `Patch` operations accumulated since the last drain.
 
 	pub fun TakePatches(self) -> List[Patch] {
-		var out: List[Patch] = []
-		var i = 0
-		for i < self.state.pendingPatches.Len() {
-			out.Push(self.state.pendingPatches[i])
-			i += 1
-		}
-		self.state.pendingPatches.Clear()
+		let out = self.state.pendingPatches
+		self.state.pendingPatches = []
 		out
 	}
 

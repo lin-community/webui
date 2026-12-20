@@ -1,6 +1,21 @@
 //! Pure-Lin XSS-safe Server-Side Rendering (SSR) HTML serializer for `VNode` trees.
 
+fun IsAsciiIdentByte(b: U8) -> Bool {
+	b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_' || b == b':'
+}
+
+fun HasUpperAscii(s: String) -> Bool {
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' { return true }
+		i += 1
+	}
+	false
+}
+
 fun AsciiLowerStr(s: String) -> String {
+	if !HasUpperAscii(s) { return s }
 	let sb = StringBuilder.New()
 	var i = 0
 	for i < s.Len() {
@@ -15,27 +30,40 @@ fun AsciiLowerStr(s: String) -> String {
 	sb.Build()
 }
 
-/// Strictly escapes HTML text content (`&`, `<`, `>`, `"`, `'`) to prevent XSS injection.
-pub fun EscapeHtmlText(s: String) -> String {
-	let sb = StringBuilder.New()
+fun AppendEscapedHtmlInto(sb: StringBuilder, s: String) {
+	let n = s.Len()
+	var runStart = 0
 	var i = 0
-	for i < s.Len() {
+	for i < n {
 		let b = s.ByteAt(i)
-		if b == b'&' {
-			sb.Append("&amp;")
-		} else if b == b'<' {
-			sb.Append("&lt;")
-		} else if b == b'>' {
-			sb.Append("&gt;")
-		} else if b == b'"' {
-			sb.Append("&quot;")
-		} else if b == b'\'' {
-			sb.Append("&#39;")
-		} else {
-			sb.AppendByte(b)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' {
+			if i > runStart {
+				sb.Append(s.Slice(runStart, i))
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else if b == b'"' {
+				sb.Append("&quot;")
+			} else {
+				sb.Append("&#39;")
+			}
+			runStart = i + 1
 		}
 		i += 1
 	}
+	if runStart < n {
+		sb.Append(s.Slice(runStart, n))
+	}
+}
+
+/// Strictly escapes HTML text content (`&`, `<`, `>`, `"`, `'`) to prevent XSS injection.
+pub fun EscapeHtmlText(s: String) -> String {
+	let sb = StringBuilder.New()
+	AppendEscapedHtmlInto(sb, s)
 	sb.Build()
 }
 
@@ -44,13 +72,22 @@ pub fun EscapeHtmlAttr(s: String) -> String {
 	EscapeHtmlText(s)
 }
 
+fun IsCleanHtmlIdent(s: String) -> Bool {
+	var i = 0
+	for i < s.Len() {
+		if !IsAsciiIdentByte(s.ByteAt(i)) { return false }
+		i += 1
+	}
+	true
+}
+
 fun SanitizeHtmlIdent(s: String) -> String {
+	if IsCleanHtmlIdent(s) { return s }
 	let sb = StringBuilder.New()
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_' || b == b':'
-		if ok {
+		if IsAsciiIdentByte(b) {
 			sb.AppendByte(b)
 		}
 		i += 1
@@ -67,7 +104,7 @@ pub fun IsVoidTag(tag: String) -> Bool {
 fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
 	match node {
 		.Text(text) => {
-			sb.Append(EscapeHtmlText(text))
+			AppendEscapedHtmlInto(sb, text)
 		}
 		.Fragment(children) => {
 			var i = 0
@@ -88,7 +125,7 @@ fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
 					sb.AppendByte(b' ')
 					sb.Append(attrName)
 					sb.Append("=\"")
-					sb.Append(EscapeHtmlAttr(el.attrs[i].value))
+					AppendEscapedHtmlInto(sb, el.attrs[i].value)
 					sb.AppendByte(b'"')
 				}
 				i += 1
@@ -96,7 +133,7 @@ fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
 			if hydrate {
 				if el.key.Len() > 0 {
 					sb.Append(" data-lin-key=\"")
-					sb.Append(EscapeHtmlAttr(el.key))
+					AppendEscapedHtmlInto(sb, el.key)
 					sb.AppendByte(b'"')
 				}
 				var e = 0
@@ -106,7 +143,7 @@ fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
 						sb.Append(" data-lin-on-")
 						sb.Append(evName)
 						sb.Append("=\"")
-						sb.Append(EscapeHtmlAttr(el.events[e].handlerId))
+						AppendEscapedHtmlInto(sb, el.events[e].handlerId)
 						sb.AppendByte(b'"')
 					}
 					e += 1
@@ -124,6 +161,11 @@ fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
 			sb.AppendByte(b'>')
 		}
 	}
+}
+
+/// Renders a `VNode` tree into an existing `StringBuilder` to avoid intermediate allocations.
+pub fun RenderToHtmlInto(sb: StringBuilder, node: VNode) {
+	RenderNodeInto(sb, node, false)
 }
 
 /// Renders a `VNode` tree to an XSS-escaped HTML5 string.
@@ -144,7 +186,7 @@ pub fun RenderToHydratableHtml(node: VNode) -> String {
 pub fun RenderDocument(title: String, head: List[VNode], root: VNode) -> String {
 	let sb = StringBuilder.New()
 	sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>")
-	sb.Append(EscapeHtmlText(title))
+	AppendEscapedHtmlInto(sb, title)
 	sb.Append("</title>")
 	var i = 0
 	for i < head.Len() {

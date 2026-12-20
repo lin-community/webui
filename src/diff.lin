@@ -20,17 +20,6 @@ pub enum Patch {
 	Reorder(List[I64], List[KeyMove])
 }
 
-fun AppendPath(base: List[I64], idx: I64) -> List[I64] {
-	var out: List[I64] = []
-	var i = 0
-	for i < base.Len() {
-		out.Push(base[i])
-		i += 1
-	}
-	out.Push(idx)
-	out
-}
-
 fun CopyPath(base: List[I64]) -> List[I64] {
 	var out: List[I64] = []
 	var i = 0
@@ -38,6 +27,17 @@ fun CopyPath(base: List[I64]) -> List[I64] {
 		out.Push(base[i])
 		i += 1
 	}
+	out
+}
+
+fun CopyPathWith(base: List[I64], idx: I64) -> List[I64] {
+	var out: List[I64] = []
+	var i = 0
+	for i < base.Len() {
+		out.Push(base[i])
+		i += 1
+	}
+	out.Push(idx)
 	out
 }
 
@@ -119,60 +119,102 @@ fun MoveVNode(list: List[VNode], fromIdx: I64, toIdx: I64) -> List[VNode] {
 	InsertVNodeAt(without, toIdx, item)
 }
 
-fun InsertStrAt(list: List[String], idx: I64, item: String) -> List[String] {
-	var out: List[String] = []
-	var i = 0
-	for i < idx && i < list.Len() {
-		out.Push(list[i])
-		i += 1
-	}
-	out.Push(item)
-	for i < list.Len() {
-		out.Push(list[i])
-		i += 1
-	}
-	out
-}
-
-fun RemoveStrAt(list: List[String], idx: I64) -> List[String] {
-	var out: List[String] = []
-	var i = 0
-	for i < list.Len() {
-		if i != idx {
-			out.Push(list[i])
-		}
-		i += 1
-	}
-	out
-}
-
-fun MoveStr(list: List[String], fromIdx: I64, toIdx: I64) -> List[String] {
-	if fromIdx == toIdx { return list }
+fun MoveVNodeInPlace(var list: List[VNode], fromIdx: I64, toIdx: I64) {
+	if fromIdx == toIdx { return }
 	let item = list[fromIdx]
-	let without = RemoveStrAt(list, fromIdx)
-	InsertStrAt(without, toIdx, item)
+	if fromIdx > toIdx {
+		var i = fromIdx
+		for i > toIdx {
+			list.Set(i, list[i - 1])
+			i -= 1
+		}
+	} else {
+		var i = fromIdx
+		for i < toIdx {
+			list.Set(i, list[i + 1])
+			i += 1
+		}
+	}
+	list.Set(toIdx, item)
+}
+
+fun MoveStrInPlace(var list: List[String], var keyIndex: Map[String, I64], fromIdx: I64, toIdx: I64) {
+	if fromIdx == toIdx { return }
+	let item = list[fromIdx]
+	if fromIdx > toIdx {
+		var i = fromIdx
+		for i > toIdx {
+			let shifted = list[i - 1]
+			list.Set(i, shifted)
+			keyIndex.Set(shifted, i)
+			i -= 1
+		}
+	} else {
+		var i = fromIdx
+		for i < toIdx {
+			let shifted = list[i + 1]
+			list.Set(i, shifted)
+			keyIndex.Set(shifted, i)
+			i += 1
+		}
+	}
+	list.Set(toIdx, item)
+	keyIndex.Set(item, toIdx)
 }
 
 fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var patches: List[Patch]) {
+	let oldLen = oldAttrs.Len()
+	let newLen = newAttrs.Len()
+	if oldLen == 0 && newLen == 0 { return }
+
+	// Fast path: compare directly by offset when attribute names align
+	var allAligned = oldLen == newLen
+	if allAligned {
+		var k = 0
+		for k < newLen {
+			if oldAttrs[k].name != newAttrs[k].name {
+				allAligned = false
+				break
+			}
+			k += 1
+		}
+		if allAligned {
+			var m = 0
+			for m < newLen {
+				if oldAttrs[m].value != newAttrs[m].value {
+					patches.Push(.SetAttr(CopyPath(path), newAttrs[m].name, newAttrs[m].value))
+				}
+				m += 1
+			}
+			return
+		}
+	}
+
 	var i = 0
-	for i < newAttrs.Len() {
+	for i < newLen {
 		let na = newAttrs[i]
-		match FindAttrValue(oldAttrs, na.name) {
-			.Some(oldVal) => {
-				if oldVal != na.value {
+		if i < oldLen && oldAttrs[i].name == na.name {
+			if oldAttrs[i].value != na.value {
+				patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
+			}
+		} else {
+			match FindAttrValue(oldAttrs, na.name) {
+				.Some(oldVal) => {
+					if oldVal != na.value {
+						patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
+					}
+				}
+				.None => {
 					patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
 				}
-			}
-			.None => {
-				patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
 			}
 		}
 		i += 1
 	}
 	var j = 0
-	for j < oldAttrs.Len() {
+	for j < oldLen {
 		let oa = oldAttrs[j]
-		if FindAttrValue(newAttrs, oa.name) == .None {
+		if !(j < newLen && newAttrs[j].name == oa.name) && FindAttrValue(newAttrs, oa.name) == .None {
 			patches.Push(.RemoveAttr(CopyPath(path), oa.name))
 		}
 		j += 1
@@ -180,32 +222,64 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 }
 
 fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], path: List[I64], var patches: List[Patch]) {
+	let oldLen = oldEvents.Len()
+	let newLen = newEvents.Len()
+	if oldLen == 0 && newLen == 0 { return }
+
+	var allAligned = oldLen == newLen
+	if allAligned {
+		var k = 0
+		for k < newLen {
+			if oldEvents[k].event != newEvents[k].event {
+				allAligned = false
+				break
+			}
+			k += 1
+		}
+		if allAligned {
+			var m = 0
+			for m < newLen {
+				if oldEvents[m].handlerId != newEvents[m].handlerId {
+					patches.Push(.SetEvent(CopyPath(path), newEvents[m].event, newEvents[m].handlerId))
+				}
+				m += 1
+			}
+			return
+		}
+	}
+
 	var i = 0
-	for i < newEvents.Len() {
+	for i < newLen {
 		let ne = newEvents[i]
-		match FindEventHandler(oldEvents, ne.event) {
-			.Some(oldId) => {
-				if oldId != ne.handlerId {
+		if i < oldLen && oldEvents[i].event == ne.event {
+			if oldEvents[i].handlerId != ne.handlerId {
+				patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
+			}
+		} else {
+			match FindEventHandler(oldEvents, ne.event) {
+				.Some(oldId) => {
+					if oldId != ne.handlerId {
+						patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
+					}
+				}
+				.None => {
 					patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
 				}
-			}
-			.None => {
-				patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
 			}
 		}
 		i += 1
 	}
 	var j = 0
-	for j < oldEvents.Len() {
+	for j < oldLen {
 		let oe = oldEvents[j]
-		if FindEventHandler(newEvents, oe.event) == .None {
+		if !(j < newLen && newEvents[j].event == oe.event) && FindEventHandler(newEvents, oe.event) == .None {
 			patches.Push(.RemoveEvent(CopyPath(path), oe.event))
 		}
 		j += 1
 	}
 }
 
-fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: List[I64], var patches: List[Patch]) {
+fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath: List[I64], var patches: List[Patch]) {
 	var oldKeys: List[String] = []
 	var newKeys: List[String] = []
 	var newKeySet: Map[String, I64] = Map.New()
@@ -225,29 +299,30 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: Li
 	// Step 1: Remove old children whose keys do not exist in newKids (descending index order)
 	var curKids: List[VNode] = []
 	var curKeys: List[String] = []
-	var surviveSet: Map[String, Bool] = Map.New()
+	var curKeyIndex: Map[String, I64] = Map.New()
 	var remIdx = oldKids.Len() - 1
 	for remIdx >= 0 {
 		if !newKeySet.Has(oldKeys[remIdx]) {
-			patches.Push(.Remove(AppendPath(parentPath, remIdx)))
+			patches.Push(.Remove(CopyPathWith(parentPath, remIdx)))
 		}
 		remIdx -= 1
 	}
 	var keepIdx = 0
 	for keepIdx < oldKids.Len() {
 		if newKeySet.Has(oldKeys[keepIdx]) {
+			let curPos = curKeys.Len()
 			curKids.Push(oldKids[keepIdx])
 			curKeys.Push(oldKeys[keepIdx])
-			surviveSet.Set(oldKeys[keepIdx], true)
+			curKeyIndex.Set(oldKeys[keepIdx], curPos)
 		}
 		keepIdx += 1
 	}
 
-	// Step 2: Reorder surviving children to match their target relative order in newKids
+	// Step 2: Reorder surviving children using O(1) key->index lookup and in-place moves
 	var targetKeys: List[String] = []
 	var t = 0
 	for t < newKeys.Len() {
-		if surviveSet.Has(newKeys[t]) {
+		if curKeyIndex.Has(newKeys[t]) {
 			targetKeys.Push(newKeys[t])
 		}
 		t += 1
@@ -256,20 +331,15 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: Li
 	var pos = 0
 	for pos < targetKeys.Len() {
 		let wanted = targetKeys[pos]
-		var foundAt = pos
-		var scan = pos
-		for scan < curKeys.Len() {
-			if curKeys[scan] == wanted {
-				foundAt = scan
-				break
-			}
-			scan += 1
+		let foundAt = match curKeyIndex.Get(wanted) {
+			.Some(idx) => idx
+			.None => pos
 		}
 		if foundAt != pos {
 			let rawKey = RawElementKey(curKids[foundAt])
 			moves.Push(KeyMove{ fromIndex: foundAt; toIndex: pos; key: rawKey })
-			curKids = MoveVNode(curKids, foundAt, pos)
-			curKeys = MoveStr(curKeys, foundAt, pos)
+			MoveVNodeInPlace(var curKids, foundAt, pos)
+			MoveStrInPlace(var curKeys, var curKeyIndex, foundAt, pos)
 		}
 		pos += 1
 	}
@@ -277,18 +347,17 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: Li
 		patches.Push(.Reorder(CopyPath(parentPath), moves))
 	}
 
-	// Step 3: Insert new children at their target indices (ascending order)
-	var isNew: List[Bool] = []
+	// Step 3: Insert new children in a single O(n) pass without copying curKids/curKeys
+	var matchedOldIdx: List[I64] = []
+	var survCursor = 0
 	var ins = 0
 	for ins < newKids.Len() {
-		let matched = ins < curKeys.Len() && curKeys[ins] == newKeys[ins]
-		if !matched {
-			patches.Push(.Create(AppendPath(parentPath, ins), newKids[ins]))
-			curKids = InsertVNodeAt(curKids, ins, newKids[ins])
-			curKeys = InsertStrAt(curKeys, ins, newKeys[ins])
-			isNew.Push(true)
+		if survCursor < curKeys.Len() && curKeys[survCursor] == newKeys[ins] {
+			matchedOldIdx.Push(survCursor)
+			survCursor += 1
 		} else {
-			isNew.Push(false)
+			patches.Push(.Create(CopyPathWith(parentPath, ins), newKids[ins]))
+			matchedOldIdx.Push(-1)
 		}
 		ins += 1
 	}
@@ -296,16 +365,19 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], parentPath: Li
 	// Step 4: Recursively diff surviving matched pairs in their final positions
 	var d = 0
 	for d < newKids.Len() {
-		if !isNew[d] {
-			DiffNode(curKids[d], newKids[d], AppendPath(parentPath, d), var patches)
+		let oldIdx = matchedOldIdx[d]
+		if oldIdx >= 0 {
+			parentPath.Push(d)
+			DiffNode(curKids[oldIdx], newKids[d], var parentPath, var patches)
+			_ = parentPath.Pop()
 		}
 		d += 1
 	}
 }
 
-fun DiffChildren(oldKids: List[VNode], newKids: List[VNode], parentPath: List[I64], var patches: List[Patch]) {
+fun DiffChildren(oldKids: List[VNode], newKids: List[VNode], var parentPath: List[I64], var patches: List[Patch]) {
 	if HasAnyKey(oldKids) || HasAnyKey(newKids) {
-		DiffChildrenKeyed(oldKids, newKids, parentPath, var patches)
+		DiffChildrenKeyed(oldKids, newKids, var parentPath, var patches)
 		return
 	}
 	let oldLen = oldKids.Len()
@@ -313,25 +385,27 @@ fun DiffChildren(oldKids: List[VNode], newKids: List[VNode], parentPath: List[I6
 	let common = if oldLen < newLen { oldLen } else { newLen }
 	var i = 0
 	for i < common {
-		DiffNode(oldKids[i], newKids[i], AppendPath(parentPath, i), var patches)
+		parentPath.Push(i)
+		DiffNode(oldKids[i], newKids[i], var parentPath, var patches)
+		_ = parentPath.Pop()
 		i += 1
 	}
 	if newLen > oldLen {
 		var add = oldLen
 		for add < newLen {
-			patches.Push(.Create(AppendPath(parentPath, add), newKids[add]))
+			patches.Push(.Create(CopyPathWith(parentPath, add), newKids[add]))
 			add += 1
 		}
 	} else if oldLen > newLen {
 		var rem = oldLen - 1
 		for rem >= newLen {
-			patches.Push(.Remove(AppendPath(parentPath, rem)))
+			patches.Push(.Remove(CopyPathWith(parentPath, rem)))
 			rem -= 1
 		}
 	}
 }
 
-fun DiffNode(oldNode: VNode, newNode: VNode, path: List[I64], var patches: List[Patch]) {
+fun DiffNode(oldNode: VNode, newNode: VNode, var path: List[I64], var patches: List[Patch]) {
 	match oldNode {
 		.Text(oldText) => {
 			match newNode {
@@ -351,7 +425,7 @@ fun DiffNode(oldNode: VNode, newNode: VNode, path: List[I64], var patches: List[
 					} else {
 						DiffAttrs(oldEl.attrs, newEl.attrs, path, var patches)
 						DiffEvents(oldEl.events, newEl.events, path, var patches)
-						DiffChildren(oldEl.children, newEl.children, path, var patches)
+						DiffChildren(oldEl.children, newEl.children, var path, var patches)
 					}
 				}
 				_ => patches.Push(.Replace(CopyPath(path), newNode))
@@ -360,7 +434,7 @@ fun DiffNode(oldNode: VNode, newNode: VNode, path: List[I64], var patches: List[
 		.Fragment(oldKids) => {
 			match newNode {
 				.Fragment(newKids) => {
-					DiffChildren(oldKids, newKids, path, var patches)
+					DiffChildren(oldKids, newKids, var path, var patches)
 				}
 				_ => patches.Push(.Replace(CopyPath(path), newNode))
 			}
@@ -368,14 +442,18 @@ fun DiffNode(oldNode: VNode, newNode: VNode, path: List[I64], var patches: List[
 	}
 }
 
+fun DiffNormalized(oldTree: VNode, newTree: VNode) -> List[Patch] {
+	var patches: List[Patch] = []
+	var rootPath: List[I64] = []
+	DiffNode(oldTree, newTree, var rootPath, var patches)
+	patches
+}
+
 /// Computes the minimal sequence of `Patch` operations transforming `oldTree` into `newTree`.
 pub fun Diff(oldTree: VNode, newTree: VNode) -> List[Patch] {
 	let a = NormalizeVNode(oldTree)
 	let b = NormalizeVNode(newTree)
-	var patches: List[Patch] = []
-	let rootPath: List[I64] = []
-	DiffNode(a, b, rootPath, var patches)
-	patches
+	DiffNormalized(a, b)
 }
 
 // --- In-Memory Patch Application ---
@@ -679,23 +757,32 @@ fun VNodeEqualsNorm(a: VNode, b: VNode) -> Bool {
 
 fun AppendJsonEsc(sb: StringBuilder, s: String) {
 	sb.AppendByte(b'"')
+	var runStart = 0
 	var i = 0
-	for i < s.Len() {
+	let n = s.Len()
+	for i < n {
 		let b = s.ByteAt(i)
-		if b == b'"' {
-			sb.Append("\\\"")
-		} else if b == b'\\' {
-			sb.Append("\\\\")
-		} else if b == b'\n' {
-			sb.Append("\\n")
-		} else if b == b'\r' {
-			sb.Append("\\r")
-		} else if b == b'\t' {
-			sb.Append("\\t")
-		} else {
-			sb.AppendByte(b)
+		if b == b'"' || b == b'\\' || b == b'\n' || b == b'\r' || b == b'\t' {
+			if i > runStart {
+				sb.Append(s.Slice(runStart, i))
+			}
+			if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else {
+				sb.Append("\\t")
+			}
+			runStart = i + 1
 		}
 		i += 1
+	}
+	if runStart < n {
+		sb.Append(s.Slice(runStart, n))
 	}
 	sb.AppendByte(b'"')
 }

@@ -305,4 +305,114 @@ fun TestSsrHtmlAndStrictXssEscaping(t: ^testing.Test) {
 	t.Assert(ContainsSub(doc, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"))
 	t.Assert(!ContainsSub(doc, "</meta>"))
 	t.Assert(ContainsSub(doc, "<body><p>Ready</p></body></html>"))
+
+	// RenderToHtmlInto appends directly into caller StringBuilder
+	let sb = StringBuilder.New()
+	sb.Append("prefix:")
+	RenderToHtmlInto(sb, Span([Text("a & b")]))
+	t.Equal(sb.Build(), "prefix:<span>a &amp; b</span>")
+}
+
+@Test
+fun TestDynamicSignalDepsAndLargeKeyedDiff(t: ^testing.Test) {
+	// Dynamic branch switching in Effect must unsubscribe stale deps and deduplicate subscriptions
+	let store = SignalStore.New()
+	let toggle = store.CreateSignal(true)
+	let left = store.CreateSignal(10)
+	let right = store.CreateSignal(20)
+	let runs = box CounterCell{ value: 0 }
+	let observed = box CounterCell{ value: 0 }
+
+	let eff = store.Effect(() => {
+
+		runs.value += 1
+		if toggle.Get() {
+			observed.value = left.Get() + left.Get()
+		} else {
+			observed.value = right.Get()
+		}
+	})
+
+	t.Equal(runs.value, 1)
+	t.Equal(observed.value, 20)
+
+	// Changing unused branch (right) must NOT re-run effect
+	right.Set(99)
+	t.Equal(runs.value, 1)
+
+	// Changing active branch (left) re-runs once
+	left.Set(15)
+	t.Equal(runs.value, 2)
+	t.Equal(observed.value, 30)
+
+	// Switch branch to right -> left becomes inactive
+	toggle.Set(false)
+	t.Equal(runs.value, 3)
+	t.Equal(observed.value, 99)
+
+	left.Set(100)
+	t.Equal(runs.value, 3)
+	right.Set(123)
+	t.Equal(runs.value, 4)
+	t.Equal(observed.value, 123)
+	eff.Dispose()
+
+	// Keyed list diff with 64 items: shuffle, insert, delete, attribute updates
+	var oldKeys: List[String] = []
+	var newKeys: List[String] = []
+	var i = 0
+	for i < 64 {
+		oldKeys.Push("k" + I64ToString(i))
+		i += 1
+	}
+	// Reverse subset + insert new items + drop every 4th item
+	var j = 63
+	for j >= 0 {
+		if j % 4 != 0 {
+			newKeys.Push("k" + I64ToString(j))
+		}
+		if j % 16 == 0 {
+			newKeys.Push("new-" + I64ToString(j))
+		}
+		j -= 1
+	}
+	let oldList = MakeKeyedList(oldKeys)
+	let newList = MakeKeyedList(newKeys)
+	let patches = AssertDiffRoundTrip(t, oldList, newList)
+	t.Assert(patches.Len() > 0)
+}
+
+@Bench
+fun BenchKeyedVdomDiff(b: ^testing.Bench) {
+	var oldKeys: List[String] = []
+	var newKeys: List[String] = []
+	var i = 0
+	for i < 64 {
+		oldKeys.Push("row-" + I64ToString(i))
+		i += 1
+	}
+	// Rotate and modify a few items
+	var j = 0
+	for j < 64 {
+		let idx = (j + 17) % 64
+		newKeys.Push("row-" + I64ToString(idx))
+		j += 1
+	}
+	let oldTree = MakeKeyedList(oldKeys)
+	let newTree = MakeKeyedList(newKeys)
+	b.Iter(() => { b.Keep(Diff(oldTree, newTree)) })
+}
+
+@Bench
+fun BenchSsrRenderToHtml(b: ^testing.Bench) {
+	var rows: List[VNode] = []
+	var i = 0
+	for i < 64 {
+		rows.Push(Li([Span([Text("Item #" + I64ToString(i) + " & <safe>")])]).Key("k" + I64ToString(i)).Class("row"))
+		i += 1
+	}
+	let page = Div([H1([Text("Benchmark Page")]), Ul(rows).Class("list")]).Id("app")
+	let sample = RenderToHtml(page)
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(RenderToHtml(page)) })
 }
