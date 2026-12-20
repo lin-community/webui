@@ -35,6 +35,15 @@ export class LinWebUiClient {
   /**
    * Hydrates existing SSR HTML inside `this.container` rendered by `RenderToHydratableHtml()`.
    * Binds DOM event listeners from `data-lin-on-<event>="<handlerId>"` attributes.
+   *
+   * Limitation (SSR fragment roots): listener hydration walks all top-level container children,
+   * but the client still tracks only `container.firstChild` as `rootNode` and leaves
+   * `rootIsFragment` false because a Fragment root cannot be reconstructed from SSR HTML.
+   * Multi-root SSR output (for example from `RenderToHydratableHtml(Fragment([...]))`) is
+   * therefore hydrated as a single-root tree: `hydrate()` returns the first root node and later
+   * patch paths resolve relative to that node rather than container-relative like a mounted
+   * Fragment root. Wrap multi-root SSR output in a single element, or client-mount a Fragment
+   * VNode, when container-relative top-level patch semantics are required.
    */
   hydrate() {
     // Already mounted/hydrated: keep the existing tree and the listeners bound by mount().

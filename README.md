@@ -13,7 +13,7 @@ Add `webui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-webui = "0.1.1"
+webui = "0.1.3"
 ```
 
 ## Quick Start
@@ -129,6 +129,8 @@ mountJsApp(document.getElementById('app'), app, { hydrate: true })
 ```
 
 `LinWebUiClient` detaches listeners for removed/replaced DOM subtrees (`remove` / `replace` patches), on every re-`mount()`, and on `unmount()` / `dispose()`; `mountJsApp`/`mountWasmApp` return the client so you can call `client.unmount()` when tearing down. `hydrate()` is idempotent: when the client already owns a mounted or hydrated tree (including a `Fragment` root), it returns the existing root without detaching or rebinding listeners; after `unmount()` (or when the root is no longer in the container) it binds listeners from SSR `data-lin-on-*` markers.
+
+> **Limitation — SSR fragment roots:** `hydrate()` binds listeners across every top-level node in the container, but it cannot reconstruct a `Fragment` root from SSR HTML: it tracks only `container.firstChild` as the client root and leaves `rootIsFragment` as `false`. Multi-root SSR output (for example `RenderToHydratableHtml(Fragment([...]))`) is therefore hydrated as a single-root tree — `hydrate()` returns the first root node, and subsequent patch paths resolve relative to that node instead of container-relative like a fragment root created by `mount()`. For multi-root SSR output that will receive patches, wrap the root in a single element (recommended) or mount a `Fragment` VNode on the client; only `mount()`-created `Fragment` roots get container-relative top-level patch semantics.
 
 ### Option B: `--target wasm32-none`
 

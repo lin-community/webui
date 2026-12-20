@@ -1,6 +1,6 @@
 [package]
 name = "webui"
-version = "0.1.2"
+version = "0.1.3"
 lin = ">=0.19.1"
 entry = "src"
 description = "Pure-Lin reactive Web UI component framework with Signals, keyed VDOM diff/patch, XSS-safe SSR HTML rendering, and JS/WASM hydration."
