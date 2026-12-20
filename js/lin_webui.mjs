@@ -226,6 +226,12 @@ export class LinWebUiClient {
     return cur
   }
 
+  /** Resolves the parent of a patch target path, accounting for a consumed fragment root. */
+  resolveParentNode(path) {
+    if (path.length === 1 && this.rootIsFragment) return this.container
+    return this.resolveNode(path.slice(0, -1))
+  }
+
   /**
    * Applies an array or JSON string of `Patch` operations from `AppRuntime.TakePatchesJson()`.
    */
@@ -253,7 +259,7 @@ export class LinWebUiClient {
           return
         }
         const newNode = this.createDomNode(patch.node)
-        const parent = this.resolveNode(path.slice(0, -1))
+        const parent = this.resolveParentNode(path)
         const idx = path[path.length - 1]
         if (!parent) return
         const ref = parent.childNodes[idx] || null
@@ -262,7 +268,7 @@ export class LinWebUiClient {
       }
       case 'remove': {
         if (path.length === 0) return
-        const parent = this.resolveNode(path.slice(0, -1))
+        const parent = this.resolveParentNode(path)
         const idx = path[path.length - 1]
         if (!parent) return
         const target = parent.childNodes[idx]
@@ -332,7 +338,7 @@ export class LinWebUiClient {
         break
       }
       case 'reorder': {
-        const parent = this.resolveNode(path)
+        const parent = this.rootIsFragment && path.length === 0 ? this.container : this.resolveNode(path)
         if (!parent || !Array.isArray(patch.moves)) return
         for (const move of patch.moves) {
           const moving = parent.childNodes[move.from]

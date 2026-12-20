@@ -490,6 +490,25 @@ test('Fragment root mount keeps listeners across hydrate and supports container-
   client.applyPatches([{ op: 'setAttr', path: [1], name: 'data-updated', value: 'yes' }])
   assert.equal(tailSpan.getAttribute('data-updated'), 'yes')
 
+  // Top-level create/remove/reorder patches must operate on the container, not the consumed fragment.
+  client.applyPatches([
+    {
+      op: 'create',
+      path: [2],
+      node: { kind: 'element', tag: 'em', attrs: [], events: [], children: [{ kind: 'text', text: 'new' }] },
+    },
+  ])
+  assert.equal(container.childNodes.length, 3)
+  assert.equal(container.childNodes[2].tagName, 'EM')
+  client.applyPatches([{ op: 'reorder', path: [], moves: [{ from: 2, to: 0 }] }])
+  assert.equal(container.childNodes[0].tagName, 'EM')
+  assert.equal(container.childNodes[1], fragButton)
+  assert.equal(container.childNodes[2], tailSpan)
+  client.applyPatches([{ op: 'remove', path: [0] }])
+  assert.equal(container.childNodes.length, 2)
+  assert.equal(container.childNodes[0], fragButton)
+  assert.equal(container.childNodes[1], tailSpan)
+
   client.unmount()
   assert.equal(container.childNodes.length, 0)
   assert.equal(fragButton.listenerCount(), 0)
