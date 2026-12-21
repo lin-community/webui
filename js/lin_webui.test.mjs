@@ -554,3 +554,120 @@ test('RFC 8259 control-character escapes mount and patch through JSON', () => {
   assert.equal(root.childNodes[1].textContent, '\b\f\r')
   client.unmount()
 })
+
+test('repeated setEvent/removeEvent patches replace listeners without accumulating', () => {
+  const container = document.createElement('div')
+  const calls = []
+  const client = new LinWebUiClient(container, (handlerId) => {
+    calls.push(handlerId)
+    return []
+  })
+  const root = client.mount(divVNode([buttonVNode('initial')]))
+  const button = root.childNodes[0]
+  assert.equal(button.listenerCount('click'), 1)
+  assert.equal(client.listenerRoots.size, 1)
+
+  for (let i = 0; i < 20; i++) {
+    client.applyPatches([{ op: 'setEvent', path: [0], event: 'click', handlerId: `handler-${i}` }])
+    assert.equal(button.listenerCount('click'), 1)
+    assert.equal(client.listenerRoots.size, 1)
+    button.dispatch('click')
+    assert.equal(calls[calls.length - 1], `handler-${i}`)
+    assert.equal(calls.length, i + 1)
+  }
+
+  client.applyPatches([{ op: 'setEvent', path: [0], event: 'input', handlerId: 'input-handler' }])
+  assert.equal(button.listenerCount(), 2)
+  assert.equal(client.listenerRoots.size, 1)
+
+  client.applyPatches([{ op: 'removeEvent', path: [0], event: 'click' }])
+  assert.equal(button.listenerCount('click'), 0)
+  assert.equal(button.listenerCount('input'), 1)
+  assert.equal(client.listenerRoots.size, 1)
+
+  client.applyPatches([{ op: 'removeEvent', path: [0], event: 'input' }])
+  assert.equal(button.listenerCount(), 0)
+  assert.equal(client.listenerRoots.size, 0)
+  button.dispatch('click')
+  assert.equal(calls.length, 20)
+})
+
+test('repeated mount/unmount cycles release nested listener registrations', () => {
+  const container = document.createElement('div')
+  const calls = []
+  const client = new LinWebUiClient(container, (handlerId) => {
+    calls.push(handlerId)
+    return []
+  })
+
+  for (let i = 0; i < 25; i++) {
+    const tree = {
+      kind: 'element',
+      tag: 'div',
+      attrs: [],
+      events: [{ event: 'click', handlerId: `root-${i}` }],
+      children: [
+        {
+          kind: 'element',
+          tag: 'section',
+          attrs: [],
+          events: [{ event: 'input', handlerId: `section-${i}` }],
+          children: [buttonVNode(`button-${i}`)],
+        },
+      ],
+    }
+    const root = client.mount(tree)
+    const section = root.childNodes[0]
+    const button = section.childNodes[0]
+    assert.equal(root.listenerCount('click'), 1)
+    assert.equal(section.listenerCount('input'), 1)
+    assert.equal(button.listenerCount('click'), 1)
+    assert.equal(client.listenerRoots.size, 3)
+
+    root.dispatch('click')
+    section.dispatch('input')
+    button.dispatch('click')
+    assert.deepEqual(calls.slice(-3), [`root-${i}`, `section-${i}`, `button-${i}`])
+
+    client.unmount()
+    assert.equal(root.listenerCount(), 0)
+    assert.equal(section.listenerCount(), 0)
+    assert.equal(button.listenerCount(), 0)
+    assert.equal(client.listenerRoots.size, 0)
+    assert.equal(container.childNodes.length, 0)
+    button.dispatch('click')
+  }
+  assert.equal(calls.length, 25 * 3)
+})
+
+test('failed create/replace target lookups do not retain orphan listeners', () => {
+  const container = document.createElement('div')
+  const calls = []
+  const client = new LinWebUiClient(container, (handlerId) => {
+    calls.push(handlerId)
+    return []
+  })
+  const root = client.mount(divVNode([]))
+  assert.equal(client.listenerRoots.size, 0)
+
+  // Missing parent path must be rejected before constructing/listener-binding the child.
+  client.applyPatches([{ op: 'create', path: [5, 0], node: buttonVNode('orphan-create') }])
+  assert.equal(client.listenerRoots.size, 0)
+  assert.equal(root.childNodes.length, 0)
+
+  // Missing replace target must likewise not retain a discarded node or its listeners.
+  client.applyPatches([{ op: 'replace', path: [0], node: buttonVNode('orphan-replace') }])
+  assert.equal(client.listenerRoots.size, 0)
+  assert.equal(root.childNodes.length, 0)
+
+  // A valid create still works and is tracked/cleaned up normally.
+  client.applyPatches([{ op: 'create', path: [0], node: buttonVNode('valid') }])
+  assert.equal(root.childNodes.length, 1)
+  assert.equal(client.listenerRoots.size, 1)
+  const button = root.childNodes[0]
+  button.dispatch('click')
+  assert.deepEqual(calls, ['valid'])
+  client.unmount()
+  assert.equal(client.listenerRoots.size, 0)
+  assert.equal(button.listenerCount(), 0)
+})

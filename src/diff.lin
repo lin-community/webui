@@ -190,6 +190,27 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 		}
 	}
 
+	// Index both attr lists by name so non-aligned updates/removals stay O(A) instead of
+	// falling back to repeated linear scans. Keep first-occurrence lookup semantics.
+	var oldAttrByName: Map[String, String] = Map.New()
+	var oldIdx = 0
+	for oldIdx < oldLen {
+		let oa = oldAttrs[oldIdx]
+		if !oldAttrByName.Has(oa.name) {
+			oldAttrByName.Set(oa.name, oa.value)
+		}
+		oldIdx += 1
+	}
+	var newAttrNames: Map[String, String] = Map.New()
+	var newIdx = 0
+	for newIdx < newLen {
+		let na = newAttrs[newIdx]
+		if !newAttrNames.Has(na.name) {
+			newAttrNames.Set(na.name, na.value)
+		}
+		newIdx += 1
+	}
+
 	var i = 0
 	for i < newLen {
 		let na = newAttrs[i]
@@ -198,7 +219,7 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 				patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
 			}
 		} else {
-			match FindAttrValue(oldAttrs, na.name) {
+			match oldAttrByName.Get(na.name) {
 				.Some(oldVal) => {
 					if oldVal != na.value {
 						patches.Push(.SetAttr(CopyPath(path), na.name, na.value))
@@ -214,7 +235,7 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 	var j = 0
 	for j < oldLen {
 		let oa = oldAttrs[j]
-		if !(j < newLen && newAttrs[j].name == oa.name) && FindAttrValue(newAttrs, oa.name) == .None {
+		if !(j < newLen && newAttrs[j].name == oa.name) && !newAttrNames.Has(oa.name) {
 			patches.Push(.RemoveAttr(CopyPath(path), oa.name))
 		}
 		j += 1
@@ -248,6 +269,26 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 		}
 	}
 
+	// Index both event lists by event name so non-aligned updates/removals stay O(E).
+	var oldEventById: Map[String, String] = Map.New()
+	var oldIdx = 0
+	for oldIdx < oldLen {
+		let oe = oldEvents[oldIdx]
+		if !oldEventById.Has(oe.event) {
+			oldEventById.Set(oe.event, oe.handlerId)
+		}
+		oldIdx += 1
+	}
+	var newEventNames: Map[String, String] = Map.New()
+	var newIdx = 0
+	for newIdx < newLen {
+		let ne = newEvents[newIdx]
+		if !newEventNames.Has(ne.event) {
+			newEventNames.Set(ne.event, ne.handlerId)
+		}
+		newIdx += 1
+	}
+
 	var i = 0
 	for i < newLen {
 		let ne = newEvents[i]
@@ -256,7 +297,7 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 				patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
 			}
 		} else {
-			match FindEventHandler(oldEvents, ne.event) {
+			match oldEventById.Get(ne.event) {
 				.Some(oldId) => {
 					if oldId != ne.handlerId {
 						patches.Push(.SetEvent(CopyPath(path), ne.event, ne.handlerId))
@@ -272,7 +313,7 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 	var j = 0
 	for j < oldLen {
 		let oe = oldEvents[j]
-		if !(j < newLen && newEvents[j].event == oe.event) && FindEventHandler(newEvents, oe.event) == .None {
+		if !(j < newLen && newEvents[j].event == oe.event) && !newEventNames.Has(oe.event) {
 			patches.Push(.RemoveEvent(CopyPath(path), oe.event))
 		}
 		j += 1

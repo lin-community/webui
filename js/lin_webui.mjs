@@ -267,10 +267,10 @@ export class LinWebUiClient {
           this.hasTree = true
           return
         }
-        const newNode = this.createDomNode(patch.node)
         const parent = this.resolveParentNode(path)
-        const idx = path[path.length - 1]
         if (!parent) return
+        const idx = path[path.length - 1]
+        const newNode = this.createDomNode(patch.node)
         const ref = parent.childNodes[idx] || null
         parent.insertBefore(newNode, ref)
         break
@@ -305,12 +305,11 @@ export class LinWebUiClient {
           this.hasTree = true
           return
         }
-        const newNode = this.createDomNode(patch.node)
         const target = this.resolveNode(path)
-        if (target && target.parentNode) {
-          this.detachSubtree(target)
-          target.parentNode.replaceChild(newNode, target)
-        }
+        if (!target || !target.parentNode) return
+        const newNode = this.createDomNode(patch.node)
+        this.detachSubtree(target)
+        target.parentNode.replaceChild(newNode, target)
         break
       }
       case 'setText': {

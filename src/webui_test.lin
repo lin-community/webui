@@ -297,6 +297,93 @@ fun TestKeyedListReorderInsertDeleteAndMixedDiffs(t: ^testing.Test) {
 }
 
 @Test
+fun TestKeyedDiffRotationMixedKeyedUnkeyedAndAllRemoved(t: ^testing.Test) {
+	let base = MakeKeyedList(["a", "b", "c", "d"])
+
+	// Rotation emits one Reorder patch and no create/remove/replace churn.
+	let rotPatches = AssertDiffRoundTrip(t, base, MakeKeyedList(["b", "c", "d", "a"]))
+	t.Equal(rotPatches.Len(), 1)
+	let rotJson = PatchesToJson(rotPatches)
+	t.Assert(ContainsSub(rotJson, "\"op\":\"reorder\""))
+	t.Assert(!ContainsSub(rotJson, "\"op\":\"create\""))
+	t.Assert(!ContainsSub(rotJson, "\"op\":\"remove\""))
+	t.Assert(!ContainsSub(rotJson, "\"op\":\"replace\""))
+
+	// Interleaved inserts before/between/after survivors each emit a Create at the final index.
+	let interleaved = AssertDiffRoundTrip(t, MakeKeyedList(["a", "b", "c"]), MakeKeyedList(["x", "a", "y", "b", "z", "c", "w"]))
+	t.Equal(interleaved.Len(), 4)
+	let interleavedJson = PatchesToJson(interleaved)
+	t.Assert(ContainsSub(interleavedJson, "\"op\":\"create\""))
+	t.Assert(!ContainsSub(interleavedJson, "\"op\":\"remove\""))
+	t.Assert(!ContainsSub(interleavedJson, "\"op\":\"reorder\""))
+
+	// Delete + reorder survivors together.
+	let delReorder = AssertDiffRoundTrip(t, base, MakeKeyedList(["d", "b"]))
+	let delReorderJson = PatchesToJson(delReorder)
+	t.Assert(ContainsSub(delReorderJson, "\"op\":\"remove\""))
+	t.Assert(ContainsSub(delReorderJson, "\"op\":\"reorder\""))
+	t.Assert(!ContainsSub(delReorderJson, "\"op\":\"create\""))
+	t.Assert(!ContainsSub(delReorderJson, "\"op\":\"replace\""))
+
+	// Removing all children (new tree becomes empty/unkeyed) still removes in descending order safely.
+	let allRemoved = AssertDiffRoundTrip(t, base, Ul([]))
+	t.Equal(allRemoved.Len(), 4)
+	t.Assert(ContainsSub(PatchesToJson(allRemoved), "\"op\":\"remove\""))
+
+	// Mixed keyed + unkeyed siblings preserve fallback keyed reconciliation while reordering.
+	let oldMixed = Ul([Li([Text("item-a")]).Key("a"), Span([Text("note")]), Li([Text("item-b")]).Key("b")])
+	let newMixed = Ul([Li([Text("item-b")]).Key("b"), Span([Text("note")]), Li([Text("item-a")]).Key("a")])
+	let mixedPatches = AssertDiffRoundTrip(t, oldMixed, newMixed)
+	t.Equal(mixedPatches.Len(), 1)
+	let mixedJson = PatchesToJson(mixedPatches)
+	t.Assert(ContainsSub(mixedJson, "\"op\":\"reorder\""))
+	t.Assert(!ContainsSub(mixedJson, "\"op\":\"create\""))
+	t.Assert(!ContainsSub(mixedJson, "\"op\":\"remove\""))
+
+	// Reordering a keyed node while updating its text/attrs must update in place, not recreate.
+	let oldMixedUpdate = Ul([Li([Text("item-a")]).Key("a").Attr("data-id", "a"), Span([Text("old-note")]), Li([Text("item-b")]).Key("b").Attr("data-id", "b")])
+	let newMixedUpdate = Ul([Li([Text("item-b-updated")]).Key("b").Attr("data-id", "b").Class("moved"), Span([Text("new-note")]), Li([Text("item-a")]).Key("a").Attr("data-id", "a")])
+	let updatePatches = AssertDiffRoundTrip(t, oldMixedUpdate, newMixedUpdate)
+	let updateJson = PatchesToJson(updatePatches)
+	t.Assert(ContainsSub(updateJson, "\"op\":\"reorder\""))
+	t.Assert(ContainsSub(updateJson, "\"op\":\"setText\""))
+	t.Assert(ContainsSub(updateJson, "\"op\":\"setAttr\""))
+	t.Assert(!ContainsSub(updateJson, "\"op\":\"create\""))
+	t.Assert(!ContainsSub(updateJson, "\"op\":\"remove\""))
+	t.Assert(!ContainsSub(updateJson, "\"op\":\"replace\""))
+}
+
+@Test
+fun TestDiffAttrsAndEventsNonAlignedMapLookup(t: ^testing.Test) {
+	let oldNode: VNode = .Element(VElement{
+		tag: "div"
+		key: ""
+		attrs: [VAttr{ name: "id"; value: "a" }, VAttr{ name: "class"; value: "old" }, VAttr{ name: "data-drop"; value: "1" }]
+		events: [VEventHandler{ event: "click"; handlerId: "h1" }, VEventHandler{ event: "input"; handlerId: "i1" }, VEventHandler{ event: "change"; handlerId: "c1" }]
+		children: []
+	})
+	let newNode: VNode = .Element(VElement{
+		tag: "div"
+		key: ""
+		attrs: [VAttr{ name: "class"; value: "new" }, VAttr{ name: "title"; value: "t" }, VAttr{ name: "id"; value: "a" }]
+		events: [VEventHandler{ event: "input"; handlerId: "i2" }, VEventHandler{ event: "submit"; handlerId: "s1" }, VEventHandler{ event: "click"; handlerId: "h1" }]
+		children: []
+	})
+	let patches = AssertDiffRoundTrip(t, oldNode, newNode)
+	t.Equal(patches.Len(), 6)
+	let json = PatchesToJson(patches)
+	t.Assert(ContainsSub(json, "\"op\":\"setAttr\",\"path\":[],\"name\":\"class\",\"value\":\"new\""))
+	t.Assert(ContainsSub(json, "\"op\":\"setAttr\",\"path\":[],\"name\":\"title\",\"value\":\"t\""))
+	t.Assert(ContainsSub(json, "\"op\":\"removeAttr\",\"path\":[],\"name\":\"data-drop\""))
+	t.Assert(ContainsSub(json, "\"op\":\"setEvent\",\"path\":[],\"event\":\"input\",\"handlerId\":\"i2\""))
+	t.Assert(ContainsSub(json, "\"op\":\"setEvent\",\"path\":[],\"event\":\"submit\",\"handlerId\":\"s1\""))
+	t.Assert(ContainsSub(json, "\"op\":\"removeEvent\",\"path\":[],\"event\":\"change\""))
+	// Unchanged id attr and unchanged click handler merely moved position -> no patch emitted.
+	t.Assert(!ContainsSub(json, "\"name\":\"id\""))
+	t.Assert(!ContainsSub(json, "\"event\":\"click\""))
+}
+
+@Test
 fun TestSsrHtmlAndStrictXssEscaping(t: ^testing.Test) {
 	let maliciousText = "<script>alert('xss' & \"boom\")</script>"
 	let maliciousAttr = "\" onmouseover=\"alert(1)\" data-x='<tag>'"
