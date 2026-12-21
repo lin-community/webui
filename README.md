@@ -13,7 +13,7 @@ Add `webui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-webui = "0.1.3"
+webui = "0.1.5"
 ```
 
 ## Quick Start
