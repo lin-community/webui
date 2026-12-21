@@ -2,6 +2,16 @@
 
 import std.testing
 
+fun MakeControlBytesString() -> String {
+	let sb = StringBuilder.New()
+	var b = 0
+	for b < 32 {
+		sb.AppendByte(b as U8)
+		b += 1
+	}
+	sb.Build()
+}
+
 fun ContainsSub(s: String, sub: String) -> Bool {
 	if sub.Len() == 0 { return true }
 	if sub.Len() > s.Len() { return false }
@@ -314,6 +324,55 @@ fun TestSsrHtmlAndStrictXssEscaping(t: ^testing.Test) {
 	sb.Append("prefix:")
 	RenderToHtmlInto(sb, Span([Text("a & b")]))
 	t.Equal(sb.Build(), "prefix:<span>a &amp; b</span>")
+}
+
+@Test
+fun TestJsonEscapingRfc8259ControlCharactersAndUtf8(t: ^testing.Test) {
+	let ctrl = MakeControlBytesString()
+	let suffix = " \"\\/ é😀"
+	let raw = ctrl + suffix
+	let expected = "{\"kind\":\"text\",\"text\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f \\\"\\\\/ é😀\"}"
+	t.Equal(VNodeToJson(Text(raw)), expected)
+
+	// Control bytes must never appear unescaped in any JSON payload field.
+	let patches: List[Patch] = [.SetText([0], raw), .SetAttr([0], raw, raw), .RemoveAttr([0], raw), .SetEvent([0], raw, raw), .RemoveEvent([0], raw), .Reorder([0], [KeyMove{ fromIndex: 0; toIndex: 1; key: raw }])]
+	let patchJson = PatchesToJson(patches)
+	t.Assert(!ContainsSub(patchJson, ctrl))
+	var b = 0
+	for b < 32 {
+		let one = StringBuilder.New()
+		one.AppendByte(b as U8)
+		let rawByte = one.Build()
+		t.Assert(!ContainsSub(patchJson, rawByte))
+		b += 1
+	}
+}
+
+@Test
+fun TestPatchesToJsonEscapesControlCharactersInEveryStringField(t: ^testing.Test) {
+	let ctrl = MakeControlBytesString()
+	let oldTree = Ul([Li([Text(ctrl)]).Key(ctrl).Attr(ctrl, ctrl).On(ctrl, ctrl), Li([Text("same")]).Key("k")])
+	let newTree = Ul([Li([Text(ctrl + "tail")]).Key(ctrl + "2").Attr(ctrl + "2", ctrl + "2").On(ctrl + "2", ctrl + "2"), Li([Text("same")]).Key("k")])
+	let patches = AssertDiffRoundTrip(t, oldTree, newTree)
+	let json = PatchesToJson(patches)
+	t.Assert(!ContainsSub(json, ctrl))
+	t.Assert(ContainsSub(json, "\\u0000"))
+	t.Assert(ContainsSub(json, "\\b"))
+	t.Assert(ContainsSub(json, "\\t"))
+	t.Assert(ContainsSub(json, "\\n"))
+	t.Assert(ContainsSub(json, "\\f"))
+	t.Assert(ContainsSub(json, "\\r"))
+	t.Assert(ContainsSub(json, "\\u001f"))
+
+	// Element tags, keys, attrs, events, and reorder move keys all share the same escaper.
+	let oldKeyed = Ul([Li([Text(ctrl)]).Key(ctrl).Attr("data-x", ctrl).On("click", ctrl), Li([Text("b")]).Key("b")])
+	let newKeyed = Ul([Li([Text(ctrl)]).Key(ctrl).Attr("data-x", ctrl).On("click", ctrl), Li([Text("a")]).Key("a")])
+	let reorderJson = PatchesToJson(AssertDiffRoundTrip(t, oldKeyed, newKeyed))
+	t.Assert(!ContainsSub(reorderJson, ctrl))
+
+	let elJson = VNodeToJson(El(ctrl, [Text(ctrl)]).Key(ctrl).Attr(ctrl, ctrl).On(ctrl, ctrl))
+	t.Assert(!ContainsSub(elJson, ctrl))
+	t.Assert(ContainsSub(elJson, "\\u0001"))
 }
 
 @Test

@@ -536,3 +536,21 @@ test('event callback patches are applied and submit events are prevented', () =>
   assert.equal(ev.defaultPrevented, true)
   assert.equal(root.textContent, 'typed')
 })
+
+test('RFC 8259 control-character escapes mount and patch through JSON', () => {
+  const container = document.createElement('div')
+  const client = new LinWebUiClient(container, () => [])
+
+  const vnodeJson = '{"kind":"element","tag":"div","attrs":[{"name":"title","value":"\\u0000\\u0001\\b\\f\\n\\r\\t\\u001f \\\"q\\\" \\\\ / é😀"}],"events":[],"children":[{"kind":"text","text":"\\u0000\\u0001\\b\\f\\n\\r\\t\\u001f"}]}'
+  const root = client.mount(vnodeJson)
+  assert.equal(root.getAttribute('title'), '\u0000\u0001\b\f\n\r\t\u001f "q" \\ / é😀')
+  assert.equal(root.childNodes[0].textContent, '\u0000\u0001\b\f\n\r\t\u001f')
+
+  client.applyPatches('[{"op":"setAttr","path":[],"name":"data-ctrl","value":"\\u000b\\u000e"},{"op":"setText","path":[0],"text":"line1\\nline2\\t\\"quoted\\" \\\\ \\u0000"}]')
+  assert.equal(root.getAttribute('data-ctrl'), '\u000b\u000e')
+  assert.equal(root.childNodes[0].textContent, 'line1\nline2\t"quoted" \\ \u0000')
+
+  client.applyPatches('[{"op":"create","path":[1],"node":{"kind":"text","text":"\\b\\f\\r"}}]')
+  assert.equal(root.childNodes[1].textContent, '\b\f\r')
+  client.unmount()
+})

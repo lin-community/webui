@@ -755,6 +755,14 @@ fun VNodeEqualsNorm(a: VNode, b: VNode) -> Bool {
 
 // --- JSON Serialization for `js/lin_webui.mjs` ---
 
+fun AppendHex4(sb: StringBuilder, v: I64) {
+	let hex = "0123456789abcdef"
+	sb.AppendByte(hex.ByteAt(v >> 12 & 15))
+	sb.AppendByte(hex.ByteAt(v >> 8 & 15))
+	sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+	sb.AppendByte(hex.ByteAt(v & 15))
+}
+
 fun AppendJsonEsc(sb: StringBuilder, s: String) {
 	sb.AppendByte(b'"')
 	var runStart = 0
@@ -762,7 +770,7 @@ fun AppendJsonEsc(sb: StringBuilder, s: String) {
 	let n = s.Len()
 	for i < n {
 		let b = s.ByteAt(i)
-		if b == b'"' || b == b'\\' || b == b'\n' || b == b'\r' || b == b'\t' {
+		if b == b'"' || b == b'\\' || b < 32 {
 			if i > runStart {
 				sb.Append(s.Slice(runStart, i))
 			}
@@ -774,8 +782,15 @@ fun AppendJsonEsc(sb: StringBuilder, s: String) {
 				sb.Append("\\n")
 			} else if b == b'\r' {
 				sb.Append("\\r")
-			} else {
+			} else if b == b'\t' {
 				sb.Append("\\t")
+			} else if b == 8 {
+				sb.Append("\\b")
+			} else if b == 12 {
+				sb.Append("\\f")
+			} else {
+				sb.Append("\\u")
+				AppendHex4(sb, b as I64)
 			}
 			runStart = i + 1
 		}
