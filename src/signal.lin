@@ -95,11 +95,13 @@ def SignalStoreState {
 	}
 
 	fun PopTracking(var self) -> List[I64] {
-		if self.trackingStack.Len() == 0 {
-			let empty: List[I64] = []
-			return empty
+		match self.trackingStack.Pop() {
+			.Some(top) => top
+			.None => {
+				let empty: List[I64] = []
+				empty
+			}
 		}
-		self.trackingStack.Pop()
 	}
 
 	fun UnsubscribeOne(var self, effectId: I64, sigId: I64) {
