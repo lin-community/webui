@@ -13,7 +13,7 @@ Add `webui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-webui = "0.1.5"
+webui = "0.1.6"
 ```
 
 ## Quick Start
@@ -139,6 +139,14 @@ import { mountWasmApp } from './js/lin_webui.mjs'
 
 const { instance } = await WebAssembly.instantiateStreaming(fetch('./dist/counter.wasm'))
 mountWasmApp(document.getElementById('app'), instance.exports, { hydrate: false })
+```
+
+## Benchmarks
+
+Run the native benchmark suite (keyed VDOM diff, SSR rendering, HTML escaping, and JSON patch encoding):
+
+```sh
+lin bench . --samples 5 --time 200ms
 ```
 
 ## License

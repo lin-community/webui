@@ -30,6 +30,7 @@ pub struct SignalStore {
 	state: ^SignalStoreState
 }
 
+@NoGC
 fun ListContainsI64(list: List[I64], target: I64) -> Bool {
 	var i = 0
 	for i < list.Len() {
@@ -62,6 +63,7 @@ fun ListRemoveI64InPlace(var list: List[I64], target: I64) -> Bool {
 	removed
 }
 
+@NoGC
 fun DepsEqual(a: List[I64], b: List[I64]) -> Bool {
 	if a.Len() != b.Len() { return false }
 	var i = 0
@@ -95,11 +97,10 @@ def SignalStoreState {
 	}
 
 	fun PopTracking(var self) -> List[I64] {
-		if self.trackingStack.Len() == 0 {
-			let empty: List[I64] = []
-			return empty
+		match self.trackingStack.Pop() {
+			.Some(top) => top
+			.None => []
 		}
-		self.trackingStack.Pop()
 	}
 
 	fun UnsubscribeOne(var self, effectId: I64, sigId: I64) {
@@ -335,10 +336,10 @@ def SignalStore {
 				liveEffects: 0
 				subscribers: Map.New()
 				effects: Map.New()
-				trackingStack: []
-				pendingEffects: []
-				pendingSet: Map.New()
-				flushScratch: []
+				trackingStack: List[List[I64]].WithCapacity(4)
+				pendingEffects: List[I64].WithCapacity(8)
+				pendingSet: Map[I64, Bool].WithCapacity(8)
+				flushScratch: List[I64].WithCapacity(8)
 			}
 		}
 	}

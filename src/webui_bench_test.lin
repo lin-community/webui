@@ -1,0 +1,103 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchMakeKeyedList(keys: List[String]) -> VNode {
+	var kids = List[VNode].WithCapacity(keys.Len())
+	var i = 0
+	for i < keys.Len() {
+		let k = keys[i]
+		kids.Push(Li([Text("item-" + k)]).Key(k).Attr("data-id", k))
+		i += 1
+	}
+	Ul(kids)
+}
+
+fun BenchControlText() -> String {
+	let sb = StringBuilder.WithCapacity(32)
+	var b = 0
+	for b < 32 {
+		sb.AppendByte(b as U8)
+		b += 1
+	}
+	sb.Build()
+}
+
+fun BenchEscapingText() -> String {
+	let sb = StringBuilder.WithCapacity(512)
+	var i = 0
+	for i < 8 {
+		sb.Append("row ")
+		sb.AppendI64(i)
+		sb.Append(" <tag attr=\"v\" data-x='y'> & slash\\ quote\" ")
+		i += 1
+	}
+	sb.Build()
+}
+
+fun BenchEscapingNode() -> VNode {
+	let rich = BenchControlText() + " \"quoted\" \\ path & <tag> é😀"
+	let attr = "\" onload=\"x\" \\ 'single' <raw> & \n\t"
+	Div([Section([Span([Text(rich)]).Class("row").On("click", "h\"1\\"), P([Text("plain & <safe>")]).Attr("data-note", attr)]).Key("k\n\t\"x\"").Attr("data-note", attr)]).Id("app")
+}
+
+@Bench
+fun BenchKeyedVdomDiff(b: ^testing.Bench) {
+	var oldKeys = List[String].WithCapacity(64)
+	var newKeys = List[String].WithCapacity(64)
+	var i = 0
+	for i < 64 {
+		oldKeys.Push("row-" + I64ToString(i))
+		i += 1
+	}
+	// Rotate keys so every item survives and moves in place.
+	var j = 0
+	for j < 64 {
+		let idx = (j + 17) % 64
+		newKeys.Push("row-" + I64ToString(idx))
+		j += 1
+	}
+	let oldTree = BenchMakeKeyedList(oldKeys)
+	let newTree = BenchMakeKeyedList(newKeys)
+	b.Iter(() => { b.Keep(Diff(oldTree, newTree)) })
+}
+
+@Bench
+fun BenchSsrRenderToHtml(b: ^testing.Bench) {
+	var rows = List[VNode].WithCapacity(64)
+	var i = 0
+	for i < 64 {
+		rows.Push(Li([Span([Text("Item #" + I64ToString(i) + " & <safe>")])]).Key("k" + I64ToString(i)).Class("row"))
+		i += 1
+	}
+	let page = Div([H1([Text("Benchmark Page")]), Ul(rows).Class("list")]).Id("app")
+	let sample = RenderToHtml(page)
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(RenderToHtml(page)) })
+}
+
+@Bench
+fun BenchHtmlEscaping(b: ^testing.Bench) {
+	let input = BenchEscapingText()
+	let sample = EscapeHtmlText(input)
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(EscapeHtmlText(input).Len()) })
+}
+
+@Bench
+fun BenchVNodeToJsonEscaping(b: ^testing.Bench) {
+	let tree = BenchEscapingNode()
+	let sample = VNodeToJson(tree)
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(VNodeToJson(tree).Len()) })
+}
+
+@Bench
+fun BenchPatchesToJsonEscaping(b: ^testing.Bench) {
+	let node = BenchEscapingNode()
+	let rich = BenchControlText() + " \"quoted\" \\ & <tag> é😀"
+	let patches: List[Patch] = [.Create([0], node), .SetText([0], rich), .SetAttr([0], "data-note", rich), .SetEvent([0], "click", "h\"1\\"), .Reorder([0], [KeyMove{ fromIndex: 0; toIndex: 1; key: rich }])]
+	let sample = PatchesToJson(patches)
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(PatchesToJson(patches).Len()) })
+}

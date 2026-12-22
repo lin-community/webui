@@ -1,5 +1,7 @@
 //! Pure-Lin keyed Virtual DOM differ, patch applier, and JSON patch encoder.
 
+const HEX_DIGITS: Slice[U8] = b"0123456789abcdef"
+
 /// Single move step inside a `Patch.Reorder` operation.
 pub struct KeyMove {
 	pub fromIndex: I64
@@ -21,7 +23,7 @@ pub enum Patch {
 }
 
 fun CopyPath(base: List[I64]) -> List[I64] {
-	var out: List[I64] = []
+	var out = List[I64].WithCapacity(base.Len())
 	var i = 0
 	for i < base.Len() {
 		out.Push(base[i])
@@ -31,7 +33,7 @@ fun CopyPath(base: List[I64]) -> List[I64] {
 }
 
 fun CopyPathWith(base: List[I64], idx: I64) -> List[I64] {
-	var out: List[I64] = []
+	var out = List[I64].WithCapacity(base.Len() + 1)
 	var i = 0
 	for i < base.Len() {
 		out.Push(base[i])
@@ -41,14 +43,38 @@ fun CopyPathWith(base: List[I64], idx: I64) -> List[I64] {
 	out
 }
 
-fun NodeKey(node: VNode, fallbackPrefix: String, idx: I64) -> String {
+struct NodeKeyId {
+	keyed: Bool
+	key: String
+	idx: I64
+}
+
+def NodeKeyId: Eq {
+	pub fun Eq(self, other: NodeKeyId) -> Bool {
+		if self.keyed != other.keyed { return false }
+		if self.keyed { return self.key == other.key }
+		self.idx == other.idx
+	}
+}
+
+def NodeKeyId: Hash {
+	pub fun Hash(self) -> U64 {
+		if self.keyed {
+			(self.key.Hash() ^ 11400714819323198485u64) * 1099511628211u64
+		} else {
+			(self.idx as U64 ^ 14695981039346656037u64) * 1099511628211u64
+		}
+	}
+}
+
+fun NodeKeyIdFor(node: VNode, idx: I64) -> NodeKeyId {
 	match node {
 		.Element(el) => {
-			if el.key.Len() > 0 { return "k:" + el.key }
-			fallbackPrefix + I64ToString(idx)
+			if el.key.Len() > 0 { return NodeKeyId{ keyed: true; key: el.key; idx: idx } }
 		}
-		_ => fallbackPrefix + I64ToString(idx)
+		_ => {}
 	}
+	NodeKeyId{ keyed: false; key: ""; idx: idx }
 }
 
 fun RawElementKey(node: VNode) -> String {
@@ -86,7 +112,7 @@ fun FindEventHandler(events: List[VEventHandler], event: String) -> ?String {
 }
 
 fun InsertVNodeAt(list: List[VNode], idx: I64, item: VNode) -> List[VNode] {
-	var out: List[VNode] = []
+	var out = List[VNode].WithCapacity(list.Len() + 1)
 	var i = 0
 	for i < idx && i < list.Len() {
 		out.Push(list[i])
@@ -101,7 +127,7 @@ fun InsertVNodeAt(list: List[VNode], idx: I64, item: VNode) -> List[VNode] {
 }
 
 fun RemoveVNodeAt(list: List[VNode], idx: I64) -> List[VNode] {
-	var out: List[VNode] = []
+	var out = List[VNode].WithCapacity(if list.Len() > 0 { list.Len() - 1 } else { 0 })
 	var i = 0
 	for i < list.Len() {
 		if i != idx {
@@ -138,7 +164,7 @@ fun MoveVNodeInPlace(var list: List[VNode], fromIdx: I64, toIdx: I64) {
 	list.Set(toIdx, item)
 }
 
-fun MoveStrInPlace(var list: List[String], var keyIndex: Map[String, I64], fromIdx: I64, toIdx: I64) {
+fun MoveKeyIdInPlace(var list: List[NodeKeyId], var keyIndex: Map[NodeKeyId, I64], fromIdx: I64, toIdx: I64) {
 	if fromIdx == toIdx { return }
 	let item = list[fromIdx]
 	if fromIdx > toIdx {
@@ -192,7 +218,7 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 
 	// Index both attr lists by name so non-aligned updates/removals stay O(A) instead of
 	// falling back to repeated linear scans. Keep first-occurrence lookup semantics.
-	var oldAttrByName: Map[String, String] = Map.New()
+	var oldAttrByName = Map[String, String].WithCapacity(oldLen)
 	var oldIdx = 0
 	for oldIdx < oldLen {
 		let oa = oldAttrs[oldIdx]
@@ -201,7 +227,7 @@ fun DiffAttrs(oldAttrs: List[VAttr], newAttrs: List[VAttr], path: List[I64], var
 		}
 		oldIdx += 1
 	}
-	var newAttrNames: Map[String, String] = Map.New()
+	var newAttrNames = Map[String, String].WithCapacity(newLen)
 	var newIdx = 0
 	for newIdx < newLen {
 		let na = newAttrs[newIdx]
@@ -270,7 +296,7 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 	}
 
 	// Index both event lists by event name so non-aligned updates/removals stay O(E).
-	var oldEventById: Map[String, String] = Map.New()
+	var oldEventById = Map[String, String].WithCapacity(oldLen)
 	var oldIdx = 0
 	for oldIdx < oldLen {
 		let oe = oldEvents[oldIdx]
@@ -279,7 +305,7 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 		}
 		oldIdx += 1
 	}
-	var newEventNames: Map[String, String] = Map.New()
+	var newEventNames = Map[String, String].WithCapacity(newLen)
 	var newIdx = 0
 	for newIdx < newLen {
 		let ne = newEvents[newIdx]
@@ -321,26 +347,26 @@ fun DiffEvents(oldEvents: List[VEventHandler], newEvents: List[VEventHandler], p
 }
 
 fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath: List[I64], var patches: List[Patch]) {
-	var oldKeys: List[String] = []
-	var newKeys: List[String] = []
-	var newKeySet: Map[String, I64] = Map.New()
+	var oldKeys = List[NodeKeyId].WithCapacity(oldKids.Len())
+	var newKeys = List[NodeKeyId].WithCapacity(newKids.Len())
+	var newKeySet = Map[NodeKeyId, I64].WithCapacity(newKids.Len())
 	var i = 0
 	for i < oldKids.Len() {
-		oldKeys.Push(NodeKey(oldKids[i], "u:", i))
+		oldKeys.Push(NodeKeyIdFor(oldKids[i], i))
 		i += 1
 	}
 	var j = 0
 	for j < newKids.Len() {
-		let nk = NodeKey(newKids[j], "u:", j)
+		let nk = NodeKeyIdFor(newKids[j], j)
 		newKeys.Push(nk)
 		newKeySet.Set(nk, j)
 		j += 1
 	}
 
 	// Step 1: Remove old children whose keys do not exist in newKids (descending index order)
-	var curKids: List[VNode] = []
-	var curKeys: List[String] = []
-	var curKeyIndex: Map[String, I64] = Map.New()
+	var curKids = List[VNode].WithCapacity(oldKids.Len())
+	var curKeys = List[NodeKeyId].WithCapacity(oldKids.Len())
+	var curKeyIndex = Map[NodeKeyId, I64].WithCapacity(oldKids.Len())
 	var remIdx = oldKids.Len() - 1
 	for remIdx >= 0 {
 		if !newKeySet.Has(oldKeys[remIdx]) {
@@ -360,7 +386,7 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath
 	}
 
 	// Step 2: Reorder surviving children using O(1) key->index lookup and in-place moves
-	var targetKeys: List[String] = []
+	var targetKeys = List[NodeKeyId].WithCapacity(newKeys.Len())
 	var t = 0
 	for t < newKeys.Len() {
 		if curKeyIndex.Has(newKeys[t]) {
@@ -368,7 +394,7 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath
 		}
 		t += 1
 	}
-	var moves: List[KeyMove] = []
+	var moves = List[KeyMove].WithCapacity(targetKeys.Len())
 	var pos = 0
 	for pos < targetKeys.Len() {
 		let wanted = targetKeys[pos]
@@ -380,7 +406,7 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath
 			let rawKey = RawElementKey(curKids[foundAt])
 			moves.Push(KeyMove{ fromIndex: foundAt; toIndex: pos; key: rawKey })
 			MoveVNodeInPlace(var curKids, foundAt, pos)
-			MoveStrInPlace(var curKeys, var curKeyIndex, foundAt, pos)
+			MoveKeyIdInPlace(var curKeys, var curKeyIndex, foundAt, pos)
 		}
 		pos += 1
 	}
@@ -389,7 +415,7 @@ fun DiffChildrenKeyed(oldKids: List[VNode], newKids: List[VNode], var parentPath
 	}
 
 	// Step 3: Insert new children in a single O(n) pass without copying curKids/curKeys
-	var matchedOldIdx: List[I64] = []
+	var matchedOldIdx = List[I64].WithCapacity(newKids.Len())
 	var survCursor = 0
 	var ins = 0
 	for ins < newKids.Len() {
@@ -490,17 +516,38 @@ fun DiffNormalized(oldTree: VNode, newTree: VNode) -> List[Patch] {
 	patches
 }
 
+@NoGC
+fun HasNestedFragment(node: VNode) -> Bool {
+	match node {
+		.Fragment(_) => true
+		.Element(el) => {
+			var i = 0
+			for i < el.children.Len() {
+				if HasNestedFragment(el.children[i]) { return true }
+				i += 1
+			}
+			false
+		}
+		.Text(_) => false
+	}
+}
+
+fun NormalizeVNodeReadOnly(node: VNode) -> VNode {
+	if !HasNestedFragment(node) { return node }
+	NormalizeVNode(node)
+}
+
 /// Computes the minimal sequence of `Patch` operations transforming `oldTree` into `newTree`.
 pub fun Diff(oldTree: VNode, newTree: VNode) -> List[Patch] {
-	let a = NormalizeVNode(oldTree)
-	let b = NormalizeVNode(newTree)
+	let a = NormalizeVNodeReadOnly(oldTree)
+	let b = NormalizeVNodeReadOnly(newTree)
 	DiffNormalized(a, b)
 }
 
 // --- In-Memory Patch Application ---
 
 fun RemoveVAttr(attrs: List[VAttr], name: String) -> List[VAttr] {
-	var out: List[VAttr] = []
+	var out = List[VAttr].WithCapacity(attrs.Len())
 	var i = 0
 	for i < attrs.Len() {
 		if attrs[i].name != name {
@@ -512,7 +559,7 @@ fun RemoveVAttr(attrs: List[VAttr], name: String) -> List[VAttr] {
 }
 
 fun RemoveVEvent(events: List[VEventHandler], event: String) -> List[VEventHandler] {
-	var out: List[VEventHandler] = []
+	var out = List[VEventHandler].WithCapacity(events.Len())
 	var i = 0
 	for i < events.Len() {
 		if events[i].event != event {
@@ -739,8 +786,8 @@ pub fun ApplyPatches(root: VNode, patches: List[Patch]) -> VNode ! String {
 
 /// Returns `true` if two `VNode` trees are structurally equivalent (tags, keys, attributes, events, and children).
 pub fun VNodeEquals(a: VNode, b: VNode) -> Bool {
-	let na = NormalizeVNode(a)
-	let nb = NormalizeVNode(b)
+	let na = NormalizeVNodeReadOnly(a)
+	let nb = NormalizeVNodeReadOnly(b)
 	VNodeEqualsNorm(na, nb)
 }
 
@@ -797,11 +844,10 @@ fun VNodeEqualsNorm(a: VNode, b: VNode) -> Bool {
 // --- JSON Serialization for `js/lin_webui.mjs` ---
 
 fun AppendHex4(sb: StringBuilder, v: I64) {
-	let hex = "0123456789abcdef"
-	sb.AppendByte(hex.ByteAt(v >> 12 & 15))
-	sb.AppendByte(hex.ByteAt(v >> 8 & 15))
-	sb.AppendByte(hex.ByteAt(v >> 4 & 15))
-	sb.AppendByte(hex.ByteAt(v & 15))
+	sb.AppendByte(HEX_DIGITS[v >> 12 & 15])
+	sb.AppendByte(HEX_DIGITS[v >> 8 & 15])
+	sb.AppendByte(HEX_DIGITS[v >> 4 & 15])
+	sb.AppendByte(HEX_DIGITS[v & 15])
 }
 
 fun AppendJsonEsc(sb: StringBuilder, s: String) {
@@ -813,7 +859,7 @@ fun AppendJsonEsc(sb: StringBuilder, s: String) {
 		let b = s.ByteAt(i)
 		if b == b'"' || b == b'\\' || b < 32 {
 			if i > runStart {
-				sb.Append(s.Slice(runStart, i))
+				sb.Append(s[runStart..i])
 			}
 			if b == b'"' {
 				sb.Append("\\\"")
@@ -838,7 +884,7 @@ fun AppendJsonEsc(sb: StringBuilder, s: String) {
 		i += 1
 	}
 	if runStart < n {
-		sb.Append(s.Slice(runStart, n))
+		sb.Append(s[runStart..n])
 	}
 	sb.AppendByte(b'"')
 }
@@ -924,14 +970,14 @@ fun AppendVNodeJson(sb: StringBuilder, node: VNode) {
 
 /// Serializes a `VNode` into JSON for direct client-side mounting in `js/lin_webui.mjs`.
 pub fun VNodeToJson(node: VNode) -> String {
-	let sb = StringBuilder.New()
-	AppendVNodeJson(sb, NormalizeVNode(node))
+	let sb = StringBuilder.WithCapacity(256)
+	AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
 	sb.Build()
 }
 
 /// Serializes a list of `Patch` operations into a compact JSON array for `js/lin_webui.mjs`.
 pub fun PatchesToJson(patches: List[Patch]) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(256)
 	sb.AppendByte(b'[')
 	var i = 0
 	for i < patches.Len() {
@@ -943,7 +989,7 @@ pub fun PatchesToJson(patches: List[Patch]) -> String {
 				sb.Append("{\"op\":\"create\",\"path\":")
 				AppendPathJson(sb, path)
 				sb.Append(",\"node\":")
-				AppendVNodeJson(sb, NormalizeVNode(node))
+				AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
 				sb.Append("}")
 			}
 			.Remove(path) => {
@@ -955,7 +1001,7 @@ pub fun PatchesToJson(patches: List[Patch]) -> String {
 				sb.Append("{\"op\":\"replace\",\"path\":")
 				AppendPathJson(sb, path)
 				sb.Append(",\"node\":")
-				AppendVNodeJson(sb, NormalizeVNode(node))
+				AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
 				sb.Append("}")
 			}
 			.SetText(path, text) => {

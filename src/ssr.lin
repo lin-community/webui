@@ -1,9 +1,11 @@
 //! Pure-Lin XSS-safe Server-Side Rendering (SSR) HTML serializer for `VNode` trees.
 
+@NoGC
 fun IsAsciiIdentByte(b: U8) -> Bool {
 	b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_' || b == b':'
 }
 
+@NoGC
 fun HasUpperAscii(s: String) -> Bool {
 	var i = 0
 	for i < s.Len() {
@@ -14,9 +16,22 @@ fun HasUpperAscii(s: String) -> Bool {
 	false
 }
 
+@NoGC
+fun EqualsAsciiLower(s: String, lower: String) -> Bool {
+	if s.Len() != lower.Len() { return false }
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		let folded = if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+		if folded != lower.ByteAt(i) { return false }
+		i += 1
+	}
+	true
+}
+
 fun AsciiLowerStr(s: String) -> String {
 	if !HasUpperAscii(s) { return s }
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(s.Len())
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
@@ -38,7 +53,7 @@ fun AppendEscapedHtmlInto(sb: StringBuilder, s: String) {
 		let b = s.ByteAt(i)
 		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' {
 			if i > runStart {
-				sb.Append(s.Slice(runStart, i))
+				sb.Append(s[runStart..i])
 			}
 			if b == b'&' {
 				sb.Append("&amp;")
@@ -56,13 +71,13 @@ fun AppendEscapedHtmlInto(sb: StringBuilder, s: String) {
 		i += 1
 	}
 	if runStart < n {
-		sb.Append(s.Slice(runStart, n))
+		sb.Append(s[runStart..n])
 	}
 }
 
 /// Strictly escapes HTML text content (`&`, `<`, `>`, `"`, `'`) to prevent XSS injection.
 pub fun EscapeHtmlText(s: String) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(s.Len() * 2 + 16)
 	AppendEscapedHtmlInto(sb, s)
 	sb.Build()
 }
@@ -72,6 +87,7 @@ pub fun EscapeHtmlAttr(s: String) -> String {
 	EscapeHtmlText(s)
 }
 
+@NoGC
 fun IsCleanHtmlIdent(s: String) -> Bool {
 	var i = 0
 	for i < s.Len() {
@@ -83,7 +99,7 @@ fun IsCleanHtmlIdent(s: String) -> Bool {
 
 fun SanitizeHtmlIdent(s: String) -> String {
 	if IsCleanHtmlIdent(s) { return s }
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(s.Len())
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
@@ -96,9 +112,9 @@ fun SanitizeHtmlIdent(s: String) -> String {
 }
 
 /// Returns `true` for HTML5 void elements that must not emit a closing tag (`<input>`, `<br>`, `<img>`, `<meta>`, etc.).
+@NoGC
 pub fun IsVoidTag(tag: String) -> Bool {
-	let t = AsciiLowerStr(tag)
-	t == "area" || t == "base" || t == "br" || t == "col" || t == "embed" || t == "hr" || t == "img" || t == "input" || t == "link" || t == "meta" || t == "param" || t == "source" || t == "track" || t == "wbr"
+	EqualsAsciiLower(tag, "area") || EqualsAsciiLower(tag, "base") || EqualsAsciiLower(tag, "br") || EqualsAsciiLower(tag, "col") || EqualsAsciiLower(tag, "embed") || EqualsAsciiLower(tag, "hr") || EqualsAsciiLower(tag, "img") || EqualsAsciiLower(tag, "input") || EqualsAsciiLower(tag, "link") || EqualsAsciiLower(tag, "meta") || EqualsAsciiLower(tag, "param") || EqualsAsciiLower(tag, "source") || EqualsAsciiLower(tag, "track") || EqualsAsciiLower(tag, "wbr")
 }
 
 fun RenderNodeInto(sb: StringBuilder, node: VNode, hydrate: Bool) {
@@ -170,21 +186,21 @@ pub fun RenderToHtmlInto(sb: StringBuilder, node: VNode) {
 
 /// Renders a `VNode` tree to an XSS-escaped HTML5 string.
 pub fun RenderToHtml(node: VNode) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(1024)
 	RenderNodeInto(sb, node, false)
 	sb.Build()
 }
 
 /// Renders a `VNode` tree to HTML5 with `data-lin-on-*` and `data-lin-key` markers for `js/lin_webui.mjs` hydration.
 pub fun RenderToHydratableHtml(node: VNode) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(1024)
 	RenderNodeInto(sb, node, true)
 	sb.Build()
 }
 
 /// Renders a complete HTML5 document (`<!DOCTYPE html>...`) with escaped `<title>`, custom `<head>` nodes, and `root`.
 pub fun RenderDocument(title: String, head: List[VNode], root: VNode) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(512)
 	sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>")
 	AppendEscapedHtmlInto(sb, title)
 	sb.Append("</title>")
