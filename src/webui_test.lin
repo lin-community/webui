@@ -94,7 +94,7 @@ fun TestReactiveCounterComponentLifecycle(t: ^testing.Test) {
 	let count = store.CreateSignal(0)
 	let doubled = store.CreateComputed(0, () => { count.Get() * 2 })
 
-	let app = AppRuntime.Mount(store, () => { Section([H1([Text("Counter")]), P([Text("Count: " + I64ToString(count.Get()))]).Class("count"), Span([Text("Double: " + I64ToString(doubled.Get()))]), Button([Text("+1")]).Id("inc").OnClick("btn-inc"), Button([Text("Reset")]).Id("rst").OnClick("btn-reset").Disabled(count.Get() == 0)]).Class("counter-app") })
+	let app = AppRuntime.Mount(store, () => { Section([H1([Text("Counter")]), P([Text("Count: " + count.Get().ToString())]).Class("count"), Span([Text("Double: " + doubled.Get().ToString())]), Button([Text("+1")]).Id("inc").OnClick("btn-inc"), Button([Text("Reset")]).Id("rst").OnClick("btn-reset").Disabled(count.Get() == 0)]).Class("counter-app") })
 
 	app.On("btn-inc", (_) => { count.Update((n) => { n + 1 }) })
 	app.On("btn-reset", (_) => { count.Set(0) })
@@ -149,13 +149,13 @@ fun TestReactiveTodoListLifecycle(t: ^testing.Test) {
 		for i < list.Len() {
 
 			let item = list[i]
-			let keyStr = "todo-" + I64ToString(item.id)
+			let keyStr = "todo-" + item.id.ToString()
 			let cls = if item.done { "todo done" } else { "todo" }
 			let label = if item.done { "[x] " + item.title } else { "[ ] " + item.title }
-			liNodes.Push(Li([Span([Text(label)]).OnClick("toggle:" + I64ToString(item.id)), Button([Text("Delete")]).OnClick("del:" + I64ToString(item.id))]).Key(keyStr).Class(cls))
+			liNodes.Push(Li([Span([Text(label)]).OnClick("toggle:" + item.id.ToString()), Button([Text("Delete")]).OnClick("del:" + item.id.ToString())]).Key(keyStr).Class(cls))
 			i += 1
 		}
-		Div([Header([H2([Text("Lin Todos")])]), Form([Input().Type("text").Placeholder("New task").Value(draft.Get()).OnInput("draft-input"), Button([Text("Add")]).Type("submit")]).OnSubmit("todo-add"), Ul(liNodes).Class("todo-list"), Footer([P([Text("Total: " + I64ToString(list.Len()))])])]).Class("todo-app")
+		Div([Header([H2([Text("Lin Todos")])]), Form([Input().Type("text").Placeholder("New task").Value(draft.Get()).OnInput("draft-input"), Button([Text("Add")]).Type("submit")]).OnSubmit("todo-add"), Ul(liNodes).Class("todo-list"), Footer([P([Text("Total: " + list.Len().ToString())])])]).Class("todo-app")
 	})
 
 	app.On("draft-input", (ev) => { draft.Set(ev.payload) })
@@ -514,17 +514,17 @@ fun TestDynamicSignalDepsAndLargeKeyedDiff(t: ^testing.Test) {
 	var newKeys: List[String] = []
 	var i = 0
 	for i < 64 {
-		oldKeys.Push("k" + I64ToString(i))
+		oldKeys.Push("k" + i.ToString())
 		i += 1
 	}
 	// Reverse subset + insert new items + drop every 4th item
 	var j = 63
 	for j >= 0 {
 		if j % 4 != 0 {
-			newKeys.Push("k" + I64ToString(j))
+			newKeys.Push("k" + j.ToString())
 		}
 		if j % 16 == 0 {
-			newKeys.Push("new-" + I64ToString(j))
+			newKeys.Push("new-" + j.ToString())
 		}
 		j -= 1
 	}
@@ -664,7 +664,7 @@ fun TestAppRuntimeRepeatedMountUnmountCleanup(t: ^testing.Test) {
 	var cycle = 0
 	for cycle < 4 {
 		count.Set(0)
-		let app = AppRuntime.Mount(store, () => { Section([P([Text("Count: " + I64ToString(count.Get()))]).Class("count"), Button([Text("+1")]).OnClick("inc")]).Class("app") })
+		let app = AppRuntime.Mount(store, () => { Section([P([Text("Count: " + count.Get().ToString())]).Class("count"), Button([Text("+1")]).OnClick("inc")]).Class("app") })
 		t.Equal(store.ActiveEffectCount(), 1)
 		t.Equal(count.SubscriberCount(), 1)
 		t.Equal(app.IsDisposed(), false)
@@ -703,8 +703,8 @@ fun TestAppRuntimeRepeatedMountUnmountCleanup(t: ^testing.Test) {
 
 	// Disposing one runtime must not tear down another runtime sharing the same store
 	let shared = store.CreateSignal(0)
-	let appA = AppRuntime.Mount(store, () => { P([Text("A: " + I64ToString(shared.Get()))]) })
-	let appB = AppRuntime.Mount(store, () => { P([Text("B: " + I64ToString(shared.Get()))]) })
+	let appA = AppRuntime.Mount(store, () => { P([Text("A: " + shared.Get().ToString())]) })
+	let appB = AppRuntime.Mount(store, () => { P([Text("B: " + shared.Get().ToString())]) })
 	t.Equal(shared.SubscriberCount(), 2)
 	t.Equal(store.ActiveEffectCount(), 2)
 	appA.Dispose()

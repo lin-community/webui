@@ -47,14 +47,14 @@ fun BenchKeyedVdomDiff(b: ^testing.Bench) {
 	var newKeys = List[String].WithCapacity(64)
 	var i = 0
 	for i < 64 {
-		oldKeys.Push("row-" + I64ToString(i))
+		oldKeys.Push("row-" + i.ToString())
 		i += 1
 	}
 	// Rotate keys so every item survives and moves in place.
 	var j = 0
 	for j < 64 {
 		let idx = (j + 17) % 64
-		newKeys.Push("row-" + I64ToString(idx))
+		newKeys.Push("row-" + idx.ToString())
 		j += 1
 	}
 	let oldTree = BenchMakeKeyedList(oldKeys)
@@ -67,7 +67,7 @@ fun BenchSsrRenderToHtml(b: ^testing.Bench) {
 	var rows = List[VNode].WithCapacity(64)
 	var i = 0
 	for i < 64 {
-		rows.Push(Li([Span([Text("Item #" + I64ToString(i) + " & <safe>")])]).Key("k" + I64ToString(i)).Class("row"))
+		rows.Push(Li([Span([Text("Item #" + i.ToString() + " & <safe>")])]).Key("k" + i.ToString()).Class("row"))
 		i += 1
 	}
 	let page = Div([H1([Text("Benchmark Page")]), Ul(rows).Class("list")]).Id("app")
