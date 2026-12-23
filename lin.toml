@@ -1,7 +1,7 @@
 [package]
 name = "webui"
-version = "0.1.8"
-lin = ">=0.20.0"
+version = "0.1.9"
+lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin reactive Web UI component framework with Signals, keyed VDOM diff/patch, XSS-safe SSR HTML rendering, and JS/WASM hydration."
 description_zh = "纯 Lin 响应式 Web UI 组件框架，提供 Signals 细粒度响应式、带 Key 的虚拟 DOM Diff/Patch、XSS 安全 SSR HTML 渲染及 JS/WASM 浏览器挂载水合桥接。"
