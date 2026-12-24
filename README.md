@@ -13,7 +13,7 @@ Add `webui` to your `lin.toml`:
 
 ```toml
 [dependencies]
-webui = "0.1.8"
+webui = "0.2.0"
 ```
 
 ## Quick Start
@@ -103,6 +103,10 @@ let page = webui.RenderDocument(
 ```
 
 Use `app.RenderHydratableHtml()` when serving SSR HTML intended for client-side hydration (`data-lin-on-*` and `data-lin-key` attributes are emitted automatically).
+
+### 4. Structured Errors (`WebUiError`)
+
+`ApplyPatch` and `ApplyPatches` return `VNode ! WebUiError` where `WebUiError` pairs a `WebUiErrorKind` (`IndexOutOfBounds`, `InvalidTarget`, `InvalidPath`) with a `message` (both implement `Eq` and `ToString`).
 
 ## Browser Hydration & Mount Wiring (`js/lin_webui.mjs`)
 

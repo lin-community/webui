@@ -14,14 +14,22 @@
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
 ## Module `src`
-Pure-Lin keyed Virtual DOM differ, patch applier, and JSON patch encoder.
+Pure-Lin keyed Virtual DOM differ producing minimal `Patch` operations.
 - `pub struct KeyMove { pub fromIndex: I64 pub toIndex: I64 pub key: String }` — Single move step inside a `Patch.Reorder` operation.
 - `pub enum Patch { Create(List[I64], VNode) Remove(List[I64]) Replace(List[I64], VNode) SetText(List[I64], String) SetAttr(List[I64], String, String) RemoveAttr(List[I64], String) SetEvent(List[I64], String, String) RemoveEvent(List[I64], String) Reorder(List[I64], List[KeyMove]) }` — Minimal DOM mutation produced by `Diff(oldTree, newTree)` and consumed by `ApplyPatches` / `js/lin_webui.mjs`.
 - `pub fun NodeKeyId.Eq(self, other: NodeKeyId) -> Bool`
 - `pub fun NodeKeyId.Hash(self) -> U64`
 - `pub fun Diff(oldTree: VNode, newTree: VNode) -> List[Patch]` — Computes the minimal sequence of `Patch` operations transforming `oldTree` into `newTree`.
-- `pub fun ApplyPatch(root: VNode, patch: Patch) -> Result[VNode,String]` — Applies a single `Patch` to `root`, returning the updated `VNode` tree.
-- `pub fun ApplyPatches(root: VNode, patches: List[Patch]) -> Result[VNode,String]` — Applies an ordered list of `Patch` operations to `root`, returning the resulting `VNode` tree.
+- `pub enum WebUiErrorKind { IndexOutOfBounds InvalidTarget InvalidPath }` — Error category returned by fallible `webui` patch operations.
+- `pub fun WebUiErrorKind.Eq(self, other: WebUiErrorKind) -> Bool` — Returns `true` when both error kinds are identical.
+- `pub fun WebUiErrorKind.ToString(self) -> String`
+- `pub struct WebUiError { pub kind: WebUiErrorKind pub message: String }` — Structured error returned by `ApplyPatch` and `ApplyPatches`.
+- `pub fun WebUiError.New(kind: WebUiErrorKind, message: String) -> WebUiError` — Creates a new `WebUiError` with an explicit kind and human-readable message.
+- `pub fun WebUiError.Kind(self) -> WebUiErrorKind` — Returns the structured error kind.
+- `pub fun WebUiError.Eq(self, other: WebUiError) -> Bool` — Returns `true` when both errors share the same kind and message.
+- `pub fun WebUiError.ToString(self) -> String` — Returns a single-line diagnostic prefixed with `"webui: "`.
+- `pub fun ApplyPatch(root: VNode, patch: Patch) -> Result[VNode,WebUiError]` — Applies a single `Patch` to `root`, returning the updated `VNode` tree.
+- `pub fun ApplyPatches(root: VNode, patches: List[Patch]) -> Result[VNode,WebUiError]` — Applies an ordered list of `Patch` operations to `root`, returning the resulting `VNode` tree.
 - `pub fun VNodeEquals(a: VNode, b: VNode) -> Bool` — Returns `true` if two `VNode` trees are structurally equivalent (tags, keys, attributes, events, and children).
 - `pub fun VNodeToJson(node: VNode) -> String` — Serializes a `VNode` into JSON for direct client-side mounting in `js/lin_webui.mjs`.
 - `pub fun PatchesToJson(patches: List[Patch]) -> String` — Serializes a list of `Patch` operations into a compact JSON array for `js/lin_webui.mjs`.

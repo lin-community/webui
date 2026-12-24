@@ -1,0 +1,71 @@
+//! Structured errors for the `webui` package.
+
+/// Error category returned by fallible `webui` patch operations.
+pub enum WebUiErrorKind {
+	IndexOutOfBounds
+	InvalidTarget
+	InvalidPath
+}
+
+def WebUiErrorKind: Eq {
+	/// Returns `true` when both error kinds are identical.
+	pub fun Eq(self, other: WebUiErrorKind) -> Bool {
+		match self {
+			.IndexOutOfBounds => match other {
+				.IndexOutOfBounds => true
+				_ => false
+			}
+			.InvalidTarget => match other {
+				.InvalidTarget => true
+				_ => false
+			}
+			.InvalidPath => match other {
+				.InvalidPath => true
+				_ => false
+			}
+		}
+	}
+}
+
+def WebUiErrorKind: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.IndexOutOfBounds => "index out of bounds"
+			.InvalidTarget => "invalid target"
+			.InvalidPath => "invalid path"
+		}
+	}
+}
+
+/// Structured error returned by `ApplyPatch` and `ApplyPatches`.
+pub struct WebUiError {
+	pub kind: WebUiErrorKind
+	pub message: String
+}
+
+def WebUiError {
+	/// Creates a new `WebUiError` with an explicit kind and human-readable message.
+	pub fun New(kind: WebUiErrorKind, message: String) -> WebUiError {
+		WebUiError{ kind: kind; message: message }
+	}
+
+	/// Returns the structured error kind.
+	pub fun Kind(self) -> WebUiErrorKind {
+		self.kind
+	}
+}
+
+def WebUiError: Eq {
+	/// Returns `true` when both errors share the same kind and message.
+	pub fun Eq(self, other: WebUiError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+}
+
+/// Returns a single-line diagnostic prefixed with `"webui: "`.
+def WebUiError: ToString {
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return "webui: " + self.kind.ToString() }
+		"webui: " + self.kind.ToString() + ": " + self.message
+	}
+}

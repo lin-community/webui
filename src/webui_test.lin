@@ -250,7 +250,7 @@ fun AssertDiffRoundTrip(t: ^testing.Test, oldTree: VNode, newTree: VNode) -> Lis
 	let applied = match ApplyPatches(oldTree, patches) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("ApplyPatches failed: " + e)
+			t.Fail("ApplyPatches failed: " + e.ToString())
 			Text("")
 		}
 	}
@@ -718,4 +718,40 @@ fun TestAppRuntimeRepeatedMountUnmountCleanup(t: ^testing.Test) {
 	t.Equal(shared.SubscriberCount(), 0)
 	t.Equal(store.ActiveEffectCount(), 0)
 	t.Equal(store.TrackedSignalCount(), 0)
+}
+
+fun AssertPatchErrKind(t: ^testing.Test, root: VNode, patch: Patch, expected: WebUiErrorKind, label: String) {
+	match ApplyPatch(root, patch) {
+		.Ok(_) => t.Fail(label + ": expected error")
+		.Err(e) => {
+			t.Equal(e.Kind(), expected, label + " kind mismatch: " + e.ToString())
+			t.Assert(ContainsSub(e.ToString(), "webui: "), label + " prefix missing")
+		}
+	}
+}
+
+@Test
+fun TestWebUiErrorKindsAndEqToString(t: ^testing.Test) {
+	let a = WebUiError.New(.IndexOutOfBounds, "bad idx")
+	let b = WebUiError.New(.IndexOutOfBounds, "bad idx")
+	let c = WebUiError.New(.InvalidTarget, "bad target")
+	t.Assert(a == b)
+	t.Assert(a != c)
+	t.Assert(WebUiErrorKind.IndexOutOfBounds == WebUiErrorKind.IndexOutOfBounds)
+	t.Assert(WebUiErrorKind.InvalidPath != WebUiErrorKind.InvalidTarget)
+	t.Equal(a.ToString(), "webui: index out of bounds: bad idx")
+	t.Equal(WebUiError.New(.InvalidPath, "").ToString(), "webui: invalid path")
+
+	let root = Div([Text("hello")])
+	AssertPatchErrKind(t, root, .Remove([]), .InvalidPath, "remove root")
+	AssertPatchErrKind(t, root, .Create([5], Text("x")), .IndexOutOfBounds, "create oob")
+	AssertPatchErrKind(t, root, .Remove([2]), .IndexOutOfBounds, "remove oob")
+	AssertPatchErrKind(t, root, .SetAttr([0], "id", "x"), .InvalidTarget, "setattr text")
+	AssertPatchErrKind(t, root, .RemoveAttr([0], "id"), .InvalidTarget, "removeattr text")
+	AssertPatchErrKind(t, root, .SetEvent([0], "click", "h"), .InvalidTarget, "setevent text")
+	AssertPatchErrKind(t, root, .RemoveEvent([0], "click"), .InvalidTarget, "removeevent text")
+	AssertPatchErrKind(t, root, .Reorder([0], []), .InvalidTarget, "reorder text")
+	AssertPatchErrKind(t, root, .Reorder([], [KeyMove{ fromIndex: 0; toIndex: 9; key: "" }]), .IndexOutOfBounds, "reorder oob")
+	AssertPatchErrKind(t, root, .SetText([0, 0], "x"), .InvalidTarget, "descend into text")
+	AssertPatchErrKind(t, root, .Create([0, 0], Text("x")), .InvalidTarget, "create under text")
 }

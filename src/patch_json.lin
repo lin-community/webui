@@ -1,0 +1,230 @@
+//! JSON serialization for `VNode` trees and `Patch` lists consumed by `js/lin_webui.mjs`.
+
+const HEX_DIGITS: Slice[U8] = b"0123456789abcdef"
+
+fun AppendHex4(sb: StringBuilder, v: I64) {
+	sb.AppendByte(HEX_DIGITS[v >> 12 & 15])
+	sb.AppendByte(HEX_DIGITS[v >> 8 & 15])
+	sb.AppendByte(HEX_DIGITS[v >> 4 & 15])
+	sb.AppendByte(HEX_DIGITS[v & 15])
+}
+
+fun AppendJsonEsc(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	var runStart = 0
+	var i = 0
+	let n = s.Len()
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'"' || b == b'\\' || b < 32 {
+			if i > runStart {
+				sb.Append(s[runStart..i])
+			}
+			if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b == 8 {
+				sb.Append("\\b")
+			} else if b == 12 {
+				sb.Append("\\f")
+			} else {
+				sb.Append("\\u")
+				AppendHex4(sb, b as I64)
+			}
+			runStart = i + 1
+		}
+		i += 1
+	}
+	if runStart < n {
+		sb.Append(s[runStart..n])
+	}
+	sb.AppendByte(b'"')
+}
+
+fun AppendPathJson(sb: StringBuilder, path: List[I64]) {
+	sb.AppendByte(b'[')
+	var i = 0
+	for i < path.Len() {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		sb.AppendI64(path[i])
+		i += 1
+	}
+	sb.AppendByte(b']')
+}
+
+fun AppendVNodeJson(sb: StringBuilder, node: VNode) {
+	match node {
+		.Text(text) => {
+			sb.Append("{\"kind\":\"text\",\"text\":")
+			AppendJsonEsc(sb, text)
+			sb.Append("}")
+		}
+		.Fragment(kids) => {
+			sb.Append("{\"kind\":\"fragment\",\"children\":[")
+			var i = 0
+			for i < kids.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				AppendVNodeJson(sb, kids[i])
+				i += 1
+			}
+			sb.Append("]}")
+		}
+		.Element(el) => {
+			sb.Append("{\"kind\":\"element\",\"tag\":")
+			AppendJsonEsc(sb, el.tag)
+			if el.key.Len() > 0 {
+				sb.Append(",\"key\":")
+				AppendJsonEsc(sb, el.key)
+			}
+			sb.Append(",\"attrs\":[")
+			var a = 0
+			for a < el.attrs.Len() {
+				if a > 0 {
+					sb.AppendByte(b',')
+				}
+				sb.Append("{\"name\":")
+				AppendJsonEsc(sb, el.attrs[a].name)
+				sb.Append(",\"value\":")
+				AppendJsonEsc(sb, el.attrs[a].value)
+				sb.Append("}")
+				a += 1
+			}
+			sb.Append("],\"events\":[")
+			var e = 0
+			for e < el.events.Len() {
+				if e > 0 {
+					sb.AppendByte(b',')
+				}
+				sb.Append("{\"event\":")
+				AppendJsonEsc(sb, el.events[e].event)
+				sb.Append(",\"handlerId\":")
+				AppendJsonEsc(sb, el.events[e].handlerId)
+				sb.Append("}")
+				e += 1
+			}
+			sb.Append("],\"children\":[")
+			var c = 0
+			for c < el.children.Len() {
+				if c > 0 {
+					sb.AppendByte(b',')
+				}
+				AppendVNodeJson(sb, el.children[c])
+				c += 1
+			}
+			sb.Append("]}")
+		}
+	}
+}
+
+/// Serializes a `VNode` into JSON for direct client-side mounting in `js/lin_webui.mjs`.
+pub fun VNodeToJson(node: VNode) -> String {
+	let sb = StringBuilder.WithCapacity(256)
+	AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
+	sb.Build()
+}
+
+/// Serializes a list of `Patch` operations into a compact JSON array for `js/lin_webui.mjs`.
+pub fun PatchesToJson(patches: List[Patch]) -> String {
+	let sb = StringBuilder.WithCapacity(256)
+	sb.AppendByte(b'[')
+	var i = 0
+	for i < patches.Len() {
+		if i > 0 {
+			sb.AppendByte(b',')
+		}
+		match patches[i] {
+			.Create(path, node) => {
+				sb.Append("{\"op\":\"create\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"node\":")
+				AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
+				sb.Append("}")
+			}
+			.Remove(path) => {
+				sb.Append("{\"op\":\"remove\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append("}")
+			}
+			.Replace(path, node) => {
+				sb.Append("{\"op\":\"replace\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"node\":")
+				AppendVNodeJson(sb, NormalizeVNodeReadOnly(node))
+				sb.Append("}")
+			}
+			.SetText(path, text) => {
+				sb.Append("{\"op\":\"setText\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"text\":")
+				AppendJsonEsc(sb, text)
+				sb.Append("}")
+			}
+			.SetAttr(path, name, value) => {
+				sb.Append("{\"op\":\"setAttr\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"name\":")
+				AppendJsonEsc(sb, name)
+				sb.Append(",\"value\":")
+				AppendJsonEsc(sb, value)
+				sb.Append("}")
+			}
+			.RemoveAttr(path, name) => {
+				sb.Append("{\"op\":\"removeAttr\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"name\":")
+				AppendJsonEsc(sb, name)
+				sb.Append("}")
+			}
+			.SetEvent(path, event, handlerId) => {
+				sb.Append("{\"op\":\"setEvent\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"event\":")
+				AppendJsonEsc(sb, event)
+				sb.Append(",\"handlerId\":")
+				AppendJsonEsc(sb, handlerId)
+				sb.Append("}")
+			}
+			.RemoveEvent(path, event) => {
+				sb.Append("{\"op\":\"removeEvent\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"event\":")
+				AppendJsonEsc(sb, event)
+				sb.Append("}")
+			}
+			.Reorder(path, moves) => {
+				sb.Append("{\"op\":\"reorder\",\"path\":")
+				AppendPathJson(sb, path)
+				sb.Append(",\"moves\":[")
+				var m = 0
+				for m < moves.Len() {
+					if m > 0 {
+						sb.AppendByte(b',')
+					}
+					sb.Append("{\"from\":")
+					sb.AppendI64(moves[m].fromIndex)
+					sb.Append(",\"to\":")
+					sb.AppendI64(moves[m].toIndex)
+					sb.Append(",\"key\":")
+					AppendJsonEsc(sb, moves[m].key)
+					sb.Append("}")
+					m += 1
+				}
+				sb.Append("]}")
+			}
+		}
+		i += 1
+	}
+	sb.AppendByte(b']')
+	sb.Build()
+}

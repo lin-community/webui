@@ -106,6 +106,10 @@ let page = webui.RenderDocument(
 
 输出用于客户端水合的 SSR HTML 时请使用 `app.RenderHydratableHtml()`（会自动输出 `data-lin-on-*` 与 `data-lin-key` 属性）。
 
+### 4. 结构化错误（`WebUiError`）
+
+`ApplyPatch` 与 `ApplyPatches` 返回 `VNode ! WebUiError`；`WebUiError` 包含 `WebUiErrorKind`（`IndexOutOfBounds`、`InvalidTarget`、`InvalidPath`）与 `message`（均实现 `Eq` 与 `ToString`）。
+
 ## 浏览器水合与挂载接入（`js/lin_webui.mjs`）
 
 使用 Node.js 运行浏览器运行时单元测试：
