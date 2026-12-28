@@ -1,5 +1,7 @@
 # webui
 
+> **已废弃（Deprecated）**：`lin-community/webui` 已退役；浏览器/DOM 应用请迁移至 [**`lin-community/web`**](https://github.com/lin-community/web) + [**`lin-community/loom`**](https://github.com/lin-community/loom)（零 VDOM 响应式 UI 框架），原生桌面 WebView 应用请迁移至 [**`lin-community/grove-webview`**](https://github.com/lin-community/grove-webview)。现有 tag 保持冻结以兼容历史依赖。
+
 [English](README.md) | **简体中文**
 
 纯 Lin 响应式 Web UI 组件框架，提供细粒度 **Signals**、**Computed** 派生计算、**Effects**、**批处理更新（Batch）**、**带 key 的虚拟 DOM 差分与补丁**、**XSS 安全的 SSR HTML 渲染** 以及浏览器 **JS / WebAssembly 水合与挂载运行时**。

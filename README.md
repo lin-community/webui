@@ -1,5 +1,7 @@
 # webui
 
+> **Deprecated**: `lin-community/webui` is retired. Please migrate browser/DOM apps to [**`lin-community/web`**](https://github.com/lin-community/web) + [**`lin-community/loom`**](https://github.com/lin-community/loom) (zero-VDOM reactive UI), and native desktop webview apps to [**`lin-community/grove-webview`**](https://github.com/lin-community/grove-webview). Existing tags stay frozen for compatibility.
+
 Pure-Lin reactive Web UI component framework featuring fine-grained **Signals**, **Computed** memos, **Effects**, **Batched updates**, **keyed Virtual DOM diffing & patching**, **XSS-safe SSR HTML rendering**, and a browser **JS / WebAssembly hydration & mount runtime**.
 
 - **100% Pure Lin (`[pure]`)** — zero external dependencies, zero `std.ffi` / `@Extern` / `@Link`.
